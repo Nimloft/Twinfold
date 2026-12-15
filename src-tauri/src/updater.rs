@@ -256,14 +256,28 @@ fn install_now(app: &AppHandle) -> Result<(), String> {
     let s = ups(app);
     let update = s.found.lock().unwrap().clone().ok_or("There's no update to install.")?;
     let bytes = s.bytes.lock().unwrap().clone().ok_or("The update hasn't been downloaded yet.")?;
+    // Only one installer: two at once fight over closing Twinfold and both give up.
+    static INSTALLING: AtomicBool = AtomicBool::new(false);
+    if INSTALLING.swap(true, Ordering::SeqCst) {
+        return Err("The update is already being installed.".into());
+    }
     let store = &app.state::<crate::AppState>().store;
     store.log_line(&format!("Twinfold update: installing {} (was {})", update.version, update.current_version));
     // For the "What's new" card once the new version starts.
     write_whats_new(app, &WhatsNew { version: update.version.clone(), notes: update.body.clone().filter(|b| !b.trim().is_empty()) });
+    // Twinfold takes a moment to close once the installer starts; hide the window
+    // first so it doesn't sit there black in the meantime.
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
     // On Windows this starts the installer and exits; it only returns on failure.
     update.install(bytes).map_err(|e| {
+        INSTALLING.store(false, Ordering::SeqCst);
         let msg = format!("Couldn't install Twinfold {}: {e}", update.version);
         store.log_line(&format!("Twinfold update: {msg}"));
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
+        }
         msg
     })
 }

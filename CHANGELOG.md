@@ -4,6 +4,11 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
+### Fixed
+- An automatic update could stop with "Failed to kill Twinfold", leaving a black Twinfold window and the old version installed. The installer now waits for Twinfold to finish closing, Twinfold hides its window before updating, and it never starts two installers at once.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
@@ -80,7 +85,8 @@ First version: a modern replacement for Microsoft SyncToy.
 - Per-pair schedules through Windows Task Scheduler.
 - `twinfold-cli` for scripted runs.
 
-[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/minimalhandle/Twinfold/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/minimalhandle/Twinfold/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/minimalhandle/Twinfold/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/minimalhandle/Twinfold/compare/v0.2.0...v0.2.1
