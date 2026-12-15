@@ -5,6 +5,8 @@
 //!   twinfold-cli run <pair> [<pair>...]
 //!   twinfold-cli run --all
 //!   twinfold-cli run <pair> --allow-mass-delete
+//!   twinfold-cli export <file>
+//!   twinfold-cli import <file> [--with-settings]
 //!
 //! Uses the same folder pairs as the app. Exit code 0 = all good, 1 = something failed,
 //! 3 = `list` found pairs whose scheduled runs are overdue.
@@ -20,6 +22,10 @@ Twinfold command line
   twinfold-cli preview <pair>           Show what a run would do (changes nothing)
   twinfold-cli run <pair> [<pair>...]   Sync the named pairs
   twinfold-cli run --all                Sync every active pair
+
+  twinfold-cli export <file>            Save every folder pair and setting to a file
+  twinfold-cli import <file>            Add the folder pairs from such a file
+                                        (--with-settings also takes its settings)
 
   --allow-mass-delete                   Run even if it deletes more than the pair's limit
 
@@ -100,6 +106,9 @@ fn preview(store: &eng::Store, name: &str) -> Result<Outcome, String> {
     for w in &plan.warnings {
         println!("  warning: {w}");
     }
+    for n in &plan.notes {
+        println!("  note: {n}");
+    }
     Ok(Outcome::Ok)
 }
 
@@ -131,6 +140,32 @@ fn run(store: &eng::Store, args: &[String]) -> Result<Outcome, String> {
     Ok(if all_ok { Outcome::Ok } else { Outcome::Failed })
 }
 
+fn export(store: &eng::Store, path: &str) -> Result<Outcome, String> {
+    std::fs::write(path, store.export_json()?).map_err(|e| format!("Couldn't save {path}: {e}"))?;
+    println!("Saved {} folder pair(s) and settings to {path}", store.load_pairs()?.len());
+    Ok(Outcome::Ok)
+}
+
+fn import(store: &eng::Store, args: &[String]) -> Result<Outcome, String> {
+    let with_settings = args.iter().any(|a| a == "--with-settings");
+    let path = args.iter().find(|a| !a.starts_with("--")).ok_or("Name the file to import.")?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't open {path}: {e}"))?;
+    let s = store.import_json(&text, with_settings)?;
+    for p in &s.added {
+        println!("added    {}", p.name);
+    }
+    for n in &s.skipped {
+        println!("skipped  {n} (a pair with that name already exists)");
+    }
+    if s.settings {
+        println!("settings imported");
+    }
+    if s.added.iter().any(|p| p.schedule.enabled) {
+        println!("Their schedules aren't set up yet: in Twinfold, choose Repair schedule on each scheduled pair.");
+    }
+    Ok(Outcome::Ok)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let store = eng::Store::open_default();
@@ -138,6 +173,8 @@ fn main() -> ExitCode {
         Some("list") => list(&store),
         Some("preview") if args.len() == 2 => preview(&store, &args[1]),
         Some("run") => run(&store, &args[1..]),
+        Some("export") if args.len() == 2 => export(&store, &args[1]),
+        Some("import") if args.len() >= 2 => import(&store, &args[1..]),
         _ => {
             println!("{USAGE}");
             return ExitCode::from(2);

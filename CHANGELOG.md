@@ -4,6 +4,16 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+### Added
+- **Import from SyncToy**: Settings → Import from SyncToy finds the folder pairs saved by Microsoft SyncToy 2.x and recreates them. You check each pair's name and action before importing.
+- **Copy files that are in use**, such as an open Outlook data file: Twinfold reads them from a Windows shadow copy of the drive. This needs administrator rights, so Windows asks first, and a run that hits open files offers **Copy files in use as administrator**.
+- **Faster copies**: several files are copied at once (4 by default, adjustable per pair), and the progress shows the copy speed and time left.
+- **Pause and resume** a sync. A large copy that's stopped part way carries on from where it got to next time, instead of starting again.
+- **Backup drives keep working when their letter changes**: a USB drive that comes back as F: instead of E: is recognised by the drive itself, and the pair follows it without losing its sync history. Runs when a drive is plugged in follow it too.
+- **Export and import your settings**: save every folder pair and setting to a file, and import it on another PC. Also `twinfold-cli export` and `twinfold-cli import`.
+- **Size and date limits**: skip files over or under a size, or only sync files changed in the last so many days. Files outside the limits are left alone on both sides and are never deleted because of a limit.
+- **Run a command before or after each sync**, for example to close a program first or run a script afterwards. A failing before-sync command can stop the sync.
+
 ### Changed
 - Twinfold checks for updates as soon as it starts and whenever you open its window, so a new version is offered right away instead of only every few hours or after Settings → Check now.
 - A check that fails, such as when Windows starts Twinfold before the network is ready, is retried within minutes instead of hours later.

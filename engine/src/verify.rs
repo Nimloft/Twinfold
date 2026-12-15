@@ -172,6 +172,53 @@ pub fn verify(
     Ok(report)
 }
 
+/// A plan that copies just these files again, each to the side given (for files that
+/// were open in another program last time).
+pub fn retry_plan(pair: &FolderPair, items: &[(String, Side)]) -> Result<Plan, String> {
+    let (left, right) = crate::scan_both(pair)?;
+    let mut ops = vec![];
+    for (rel, target) in items {
+        let (src, dst) = match target {
+            Side::Right => (&left, &right),
+            Side::Left => (&right, &left),
+        };
+        let key = crate::scan::key_of(rel);
+        let Some(s) = src.entries.get(&key).filter(|s| !s.is_dir) else { continue };
+        let existing = dst.entries.get(&key);
+        if existing.is_some_and(|d| d.is_dir) {
+            continue;
+        }
+        ops.push(Op {
+            id: ops.len(),
+            action: Action::Copy,
+            target: *target,
+            rel: s.rel.clone(),
+            from_rel: None,
+            size: s.stamp.size,
+            reason: Reason::Changed,
+            note: Some("Was open in another program".into()),
+            expect: existing.map(|d| d.stamp),
+            conflict: None,
+        });
+    }
+    Ok(Plan {
+        pair_id: pair.id.clone(),
+        mode: pair.mode,
+        left_root: pair.left.clone(),
+        right_root: pair.right.clone(),
+        created_at: chrono::Local::now().to_rfc3339(),
+        has_history: true,
+        left_count: left.file_count(),
+        right_count: right.file_count(),
+        ops,
+        skipped: vec![],
+        warnings: vec![],
+        delete_alert: None,
+        held: 0,
+        notes: vec![],
+    })
+}
+
 /// A plan that copies the given files from `from` over the other side, for files
 /// that verification found different. Echo and Contribute only copy left to right.
 pub fn repair_plan(pair: &FolderPair, rels: &[String], from: Side) -> Result<Plan, String> {
@@ -216,5 +263,7 @@ pub fn repair_plan(pair: &FolderPair, rels: &[String], from: Side) -> Result<Pla
         skipped: vec![],
         warnings: vec![],
         delete_alert: None,
+        held: 0,
+        notes: vec![],
     })
 }

@@ -1,18 +1,22 @@
 //! Twinfold's sync engine: scan both folders, compare against the last snapshot,
 //! plan (preview), then execute and take a new snapshot.
 
+mod drives;
 mod exec;
 mod filter;
 mod health;
+mod hooks;
 mod model;
 mod plan;
 mod restore;
 mod scan;
+mod shadow;
 mod state;
 mod store;
+mod synctoy;
 mod verify;
 
-pub use exec::{conflict_copy_name, execute, Counts, OpError, Progress, RunReport};
+pub use exec::{conflict_copy_name, execute, is_paused, set_paused, Counts, OpError, Progress, RunReport, IN_USE, RESUME_MIN};
 pub use filter::Filter;
 pub use chrono::NaiveDateTime;
 pub use health::{missed_runs, now_local, overdue, parse_local, HistoryEntry, Overdue, GRACE_MINUTES};
@@ -21,8 +25,11 @@ pub use plan::{plan, quick_equal, MTIME_TOLERANCE_MS};
 pub use scan::{scan, Entry, Tree};
 pub use state::{SnapEntry, Snapshot};
 pub use restore::{archived_files, restore_file, ArchiveListing, ArchivedFile, RestoreTo, ARCHIVE_LIST_LIMIT};
-pub use store::{validate_pair, PairLock, SideSize, Store};
-pub use verify::{repair_plan, verify, VerifyProgress, VerifyReport};
+pub use drives::{current_paths, drive_of, relocated};
+pub use hooks::{after_sync, before_sync, HOOK_TIMEOUT};
+pub use store::{drives_of, validate_pair, ImportSummary, PairLock, SettingsExport, SideSize, Store};
+pub use synctoy::{parse_synctoy, synctoy_data_path, SyncToyPair};
+pub use verify::{repair_plan, retry_plan, verify, VerifyProgress, VerifyReport};
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -46,15 +53,30 @@ fn history(pair: &FolderPair, store: &Store) -> Snapshot {
     }
 }
 
-/// Scans both sides and works out what a run would do. Changes nothing on disk.
+/// The pair as it is now: if a folder's drive came back under another letter, the pair
+/// is pointed at the new letter (and saved), and the notes say what changed.
+fn follow_drives(pair: &FolderPair, store: &Store) -> (FolderPair, Vec<String>) {
+    match drives::relocated(pair) {
+        Some((moved, notes)) => {
+            let _ = store.relocate(pair, &moved, &notes);
+            (moved, notes)
+        }
+        None => (pair.clone(), vec![]),
+    }
+}
+
+/// Scans both sides and works out what a run would do. Changes nothing in the folders.
+/// If a folder's drive changed letter, the pair is updated to follow it.
 pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
+    let (pair, notes) = follow_drives(pair, store);
+    let pair = &pair;
     let (left, right) = scan_both(pair)?;
     let snap = history(pair, store);
     // A side that's suddenly empty is far more likely an unplugged drive or a
     // remapped share than a deliberate delete-everything.
     if !snap.entries.is_empty() {
         for (label, tree) in [("left", &left), ("right", &right)] {
-            if tree.entries.is_empty() && tree.unreadable.is_empty() {
+            if tree.entries.is_empty() && tree.unreadable.is_empty() && tree.held.is_empty() {
                 return Err(format!(
                     "The {label} folder is empty, but it had files at the last run. If the drive \
                      was disconnected, reconnect it. If you emptied it on purpose, use \"Forget sync \
@@ -65,6 +87,14 @@ pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
     }
     let mut plan = plan(pair, &left, &right, &snap);
     plan.delete_alert = delete_alert(pair, &plan);
+    plan.notes = notes;
+    if plan.held > 0 {
+        plan.notes.push(format!(
+            "{} file{} left alone because of this pair's size or date limits.",
+            count(plan.held),
+            if plan.held == 1 { " is" } else { "s are" }
+        ));
+    }
     Ok(plan)
 }
 
@@ -124,7 +154,12 @@ pub fn run(
         Ok(lock) => lock,
         Err(e) => return RunReport::failed(&pair.id, &pair.name, e),
     };
+    let (pair, _) = follow_drives(pair, store);
+    let pair = &pair;
+    set_paused(false);
     let mut report = execute(pair, plan, excluded, progress, cancel);
+    set_paused(false);
+    store.remember_drives(pair);
     prune_archives(pair, &mut report);
     match scan_both(pair) {
         Ok((left, right)) => {
@@ -150,6 +185,7 @@ pub fn sync_now(
 }
 
 /// Like [`sync_now`]; `allow_mass_delete` carries out a run the mass-delete check would stop.
+/// Runs the pair's before- and after-sync commands around it.
 pub fn sync_now_with(
     pair: &FolderPair,
     store: &Store,
@@ -157,13 +193,24 @@ pub fn sync_now_with(
     cancel: &AtomicBool,
     allow_mass_delete: bool,
 ) -> RunReport {
-    match preview(pair, store) {
+    let before = match before_sync(pair) {
+        Ok(w) => w,
+        Err(e) => {
+            let mut report = RunReport::failed(&pair.id, &pair.name, e);
+            after_sync(pair, &mut report);
+            return report;
+        }
+    };
+    let mut report = match preview(pair, store) {
         Ok(plan) => match &plan.delete_alert {
             Some(alert) if !allow_mass_delete => RunReport::failed(&pair.id, &pair.name, mass_delete_stop(alert)),
             _ => run(pair, &plan, &HashSet::new(), store, progress, cancel),
         },
         Err(e) => RunReport::failed(&pair.id, &pair.name, e),
-    }
+    };
+    report.warnings.extend(before);
+    after_sync(pair, &mut report);
+    report
 }
 
 /// Why an unattended run stopped before a mass delete.

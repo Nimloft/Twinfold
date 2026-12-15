@@ -81,6 +81,23 @@ pub struct Options {
     pub max_delete_percent: u32,
     /// What happens to a file changed on both sides since the last run.
     pub on_conflict: ConflictPolicy,
+    /// Files bigger than this many bytes aren't synced (0 = no limit).
+    pub max_size: u64,
+    /// Files smaller than this many bytes aren't synced (0 = no limit).
+    pub min_size: u64,
+    /// Only files modified in the last this many days are synced (0 = all files).
+    pub max_age_days: u32,
+    /// How many files are copied at the same time (1 = one after another).
+    pub parallel_copies: u32,
+    /// Copy files another program has open, from a Windows shadow copy of the drive.
+    /// Needs administrator rights.
+    pub copy_in_use: bool,
+    /// Command run before each sync (not before a preview), with cmd.exe.
+    pub before_run: String,
+    /// Command run after each sync. %TWINFOLD_RESULT% is "ok" or "failed".
+    pub after_run: String,
+    /// Don't sync if the before-sync command fails (exits with a code other than 0).
+    pub stop_if_before_fails: bool,
 }
 
 /// What happens to a file changed on both sides since the last run.
@@ -134,6 +151,23 @@ impl Default for AutoRun {
     }
 }
 
+/// The drive a folder is on, so a drive that comes back under another letter
+/// (E: one day, F: the next) is still recognised.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveId {
+    /// The volume serial number Windows gives the drive when it's formatted.
+    pub serial: u32,
+    pub label: String,
+}
+
+/// The drives a pair's folders were last seen on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drives {
+    pub left: Option<DriveId>,
+    pub right: Option<DriveId>,
+}
+
 /// Deleting fewer files than this never counts as a mass delete.
 pub const MASS_DELETE_MIN: usize = 50;
 
@@ -154,6 +188,14 @@ impl Default for Options {
             archive_keep_days: 30,
             max_delete_percent: 25,
             on_conflict: ConflictPolicy::Newer,
+            max_size: 0,
+            min_size: 0,
+            max_age_days: 0,
+            parallel_copies: 4,
+            copy_in_use: false,
+            before_run: String::new(),
+            after_run: String::new(),
+            stop_if_before_fails: true,
         }
     }
 }
@@ -326,6 +368,9 @@ pub struct FolderPair {
     /// aren't reported as overdue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_since: Option<String>,
+    /// The drives the folders are on, to follow a drive whose letter changes.
+    #[serde(default)]
+    pub drives: Drives,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,6 +447,12 @@ pub struct Plan {
     /// Unattended runs stop instead of carrying it out.
     #[serde(default)]
     pub delete_alert: Option<String>,
+    /// Files left alone because of the pair's size or date limits (both sides).
+    #[serde(default)]
+    pub held: usize,
+    /// Things worth knowing that aren't problems, e.g. a drive that changed letter.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl Plan {

@@ -108,7 +108,9 @@ impl Runner {
         let wanted: HashSet<&str> = pairs.iter().filter(|p| p.auto.on_connect).map(|p| p.id.as_str()).collect();
         self.available.retain(|id, _| wanted.contains(id.as_str()));
         for pair in pairs.iter().filter(|p| p.auto.on_connect) {
-            let now = Path::new(&pair.left).is_dir() && Path::new(&pair.right).is_dir();
+            // Follows a backup drive that came back under another letter.
+            let (left, right) = eng::current_paths(pair);
+            let now = Path::new(&left).is_dir() && Path::new(&right).is_dir();
             // The first look only records the state: a drive that was already there
             // when Twinfold started wasn't "just connected".
             let before = self.available.insert(pair.id.clone(), now);
@@ -174,7 +176,8 @@ impl Runner {
             }
             self.queue.remove(0);
             let Ok(pair) = store.find_pair(&id) else { continue };
-            if !Path::new(&pair.left).is_dir() || !Path::new(&pair.right).is_dir() {
+            let (left, right) = eng::current_paths(&pair);
+            if !Path::new(&left).is_dir() || !Path::new(&right).is_dir() {
                 continue;
             }
             self.run_pair(store, &pair, trigger);

@@ -36,6 +36,7 @@ fn fx(mode: Mode) -> Fx {
         schedule: Schedule::default(),
         schedule_since: None,
         auto: AutoRun::default(),
+        drives: Drives::default(),
     };
     Fx { _tmp: tmp, left, right, store, pair }
 }

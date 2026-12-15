@@ -26,6 +26,11 @@
 - **Check your backup:** compare file contents byte for byte to catch corruption and failing drives.
 - **Conflicts:** when a file changed on both sides, choose which copy to keep, or keep both.
 - **Overview:** every pair at a glance, with warnings for missed runs, stale backups and full drives.
+- **Fast:** copies several files at once, shows speed and time left, can be paused, and finishes an interrupted large copy where it stopped.
+- **Copies files in use:** open files, such as an Outlook data file, can be copied from a shadow copy of the drive.
+- **Follows your backup drive** when it comes back under a different drive letter.
+- **Switching from SyncToy:** import your SyncToy folder pairs in a few clicks, and move all your settings to another PC with export and import.
+- **More control:** size and date limits, and commands to run before or after each sync.
 - **Updates itself:** signed updates install with one click, or automatically.
 
 <p align="center">
@@ -52,6 +57,8 @@ Download `Twinfold_x.y.z_x64-setup.exe` from the [latest release](https://github
 twinfold-cli list                  show pairs, and any with missed scheduled runs
 twinfold-cli preview "Photos"      show what a run would do
 twinfold-cli run "Photos"          sync one pair (or --all)
+twinfold-cli export settings.json  save every pair and setting to a file
+twinfold-cli import settings.json  add the pairs from such a file
 ```
 
 ## Development

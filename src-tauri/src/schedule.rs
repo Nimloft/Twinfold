@@ -73,7 +73,7 @@ pub fn task_xml(pair: &FolderPair, exe: &Path, user: &str, today: &str) -> Strin
     <Principal id="Author">
       <UserId>{user}</UserId>
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
+      <RunLevel>{level}</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -108,6 +108,8 @@ pub fn task_xml(pair: &FolderPair, exe: &Path, user: &str, today: &str) -> Strin
         net = s.needs_network,
         exe = esc(&exe.to_string_lossy()),
         id = esc(&pair.id),
+        // Copying files in use reads a shadow copy of the drive, which needs administrator rights.
+        level = if pair.options.copy_in_use { "HighestAvailable" } else { "LeastPrivilege" },
     )
 }
 
@@ -136,9 +138,17 @@ pub fn register(pair: &FolderPair, exe: &Path) -> Result<(), String> {
     }
     let file = std::env::temp_dir().join(format!("twinfold-task-{}.xml", pair.id));
     std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
-    let result = schtasks(&["/Create", "/F", "/TN", &task_name(pair), "/XML", &file.to_string_lossy()]);
+    let name = task_name(pair);
+    let path = file.to_string_lossy().into_owned();
+    let mut result = schtasks(&["/Create", "/F", "/TN", &name, "/XML", &path]).map(|_| ());
+    // A task that runs with your highest privileges can only be set up as administrator:
+    // Windows asks once.
+    if pair.options.copy_in_use && result.as_ref().is_err_and(|e| e.to_lowercase().contains("access")) {
+        result = crate::elevate::run_elevated(Path::new("schtasks"), &["/Create", "/F", "/TN", &name, "/XML", &path])
+            .and_then(|code| if code == 0 { Ok(()) } else { Err(format!("Task Scheduler said no (exit code {code})")) });
+    }
     let _ = std::fs::remove_file(&file);
-    result.map(|_| ())
+    result
 }
 
 /// Removes a task if it exists.
@@ -192,6 +202,7 @@ mod tests {
                 },
                 schedule_since: None,
                 auto: Default::default(),
+                drives: Default::default(),
             };
             register(&pair, &exe).unwrap_or_else(|e| panic!("{repeat:?}: {e}"));
             let q = schtasks(&["/Query", "/TN", &task_name(&pair), "/V", "/FO", "LIST"]).unwrap();

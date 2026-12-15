@@ -2,7 +2,7 @@
 
 use crate::filter::Filter;
 use crate::model::Stamp;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,9 @@ pub struct Tree {
     /// because "couldn't read" must never look like "was deleted".
     pub unreadable: Vec<String>,
     pub warnings: Vec<String>,
+    /// Keys of files the size or date limits hold back. They exist, so they must never
+    /// look deleted; they just aren't synced.
+    pub held: HashSet<String>,
 }
 
 impl Tree {
@@ -37,6 +40,11 @@ impl Tree {
                 || key == p
                 || (key.starts_with(p.as_str()) && key.as_bytes().get(p.len()) == Some(&b'/'))
         })
+    }
+
+/// Unreadable, or held back by a size or date limit: either way, left alone.
+    pub fn ignored(&self, key: &str) -> bool {
+        self.held.contains(key) || self.blocked(key)
     }
 
     pub fn file_count(&self) -> usize {
@@ -155,7 +163,12 @@ fn walk(dir: &Path, prefix: &str, filter: &Filter, tree: &mut Tree) {
         } else if !filter.includes_file(&rel, &name) {
             continue;
         }
-        tree.entries.insert(key_of(&rel), Entry { rel: rel.clone(), is_dir, stamp: stamp_of(&md) });
+        let stamp = stamp_of(&md);
+        if !is_dir && filter.holds_back(&stamp).is_some() {
+            tree.held.insert(key_of(&rel));
+            continue;
+        }
+        tree.entries.insert(key_of(&rel), Entry { rel: rel.clone(), is_dir, stamp });
         if is_dir {
             walk(&item.path(), &rel, filter, tree);
         }

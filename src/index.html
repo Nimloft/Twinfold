@@ -167,6 +167,34 @@
             <label><input type="checkbox" name="use_recycle_bin"> Move deleted files to the Recycle Bin</label>
             <label><input type="checkbox" name="active"> Include in “Run all active pairs”</label>
           </div>
+          <h3 class="opt-head">Size and date</h3>
+          <div class="inline-field">
+            <span>Skip files larger than</span>
+            <input type="number" name="max_size_mb" min="0" step="1" placeholder="0">
+            <span>MB</span>
+          </div>
+          <div class="inline-field">
+            <span>Skip files smaller than</span>
+            <input type="number" name="min_size_kb" min="0" step="1" placeholder="0">
+            <span>KB</span>
+          </div>
+          <div class="inline-field">
+            <span>Only sync files changed in the last</span>
+            <input type="number" name="max_age_days" min="0" max="36500" step="1" placeholder="0">
+            <span>days</span>
+          </div>
+          <p class="hint">0 means no limit. Files outside these limits are left alone on both sides: they aren't copied, and they're never deleted because of a limit.</p>
+          <h3 class="opt-head">Copying</h3>
+          <div class="inline-field">
+            <span>Copy</span>
+            <select name="parallel_copies">
+              <option value="1">1 file</option><option value="2">2 files</option><option value="4">4 files</option><option value="8">8 files</option>
+            </select>
+            <span>at a time</span>
+          </div>
+          <p class="hint">Several at a time is much faster for lots of small files and for network drives. Choose 1 file for an old USB hard drive.</p>
+          <label class="toggle"><input type="checkbox" name="copy_in_use"> Copy files that are in use, such as an open Outlook data file</label>
+          <p class="hint">Twinfold reads them from a shadow copy of the drive, a snapshot Windows makes for backups. That needs administrator rights, so Windows asks first. Without this, open files are reported and copied next time.</p>
           <h3 class="opt-head">Keep old versions</h3>
           <label class="toggle"><input type="checkbox" name="archive"> Move deleted and replaced files into a <code>_Twinfold_Archive</code> folder instead</label>
           <div class="inline-field" data-archive>
@@ -188,6 +216,19 @@
             <label><input type="radio" name="on_conflict" value="ask"> <span><b>Ask me</b><small>Leave them alone until you choose in the preview. Unattended runs skip them.</small></span></label>
           </div>
           <p class="hint">Either way, the preview lets you choose for each file: the left copy, the right copy, or keep both.</p>
+        </details>
+        <details class="advanced" id="hooksSection">
+          <summary>Run a command before or after <span id="hooksSummary" class="summary-note"></span></summary>
+          <label class="field">
+            <span>Before each sync</span>
+            <input name="before_run" placeholder="e.g. taskkill /im outlook.exe" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="toggle"><input type="checkbox" name="stop_if_before_fails"> Don't sync if this command fails</label>
+          <label class="field">
+            <span>After each sync</span>
+            <input name="after_run" placeholder="e.g. &quot;C:\Scripts\notify.cmd&quot; %TWINFOLD_RESULT%" autocomplete="off" spellcheck="false">
+          </label>
+          <p class="hint">Commands run like in Command Prompt, in the left folder, with no window. They can use <code>%TWINFOLD_PAIR%</code>, <code>%TWINFOLD_LEFT%</code> and <code>%TWINFOLD_RIGHT%</code>; the after command also gets <code>%TWINFOLD_RESULT%</code> (ok or failed). They run before and after every sync, scheduled ones too, but not before a preview.</p>
         </details>
         <p id="pairError" class="form-error" role="alert" hidden></p>
       </div>
@@ -241,10 +282,17 @@
         <h3 class="opt-head">Updates</h3>
         <div class="radio-list">
           <label><input type="radio" name="updates" value="auto"> <span><b>Update automatically</b><small>Downloads in the background and installs when Twinfold is closed to the notification area and nothing is syncing, or when you quit it.</small></span></label>
-          <label><input type="radio" name="updates" value="ask"> <span><b>Ask me</b><small>Checks every few hours and offers a one-click update.</small></span></label>
+          <label><input type="radio" name="updates" value="ask"> <span><b>Ask me</b><small>Checks when Twinfold opens and every few hours, and offers a one-click update.</small></span></label>
           <label><input type="radio" name="updates" value="off"> <span><b>Don't check</b><small>Only when you press Check now.</small></span></label>
         </div>
         <p class="hint update-line"><span id="versionInfo"></span> <button class="link-btn" type="button" id="checkUpdates" style="padding:0">Check now</button> · <button class="link-btn" type="button" id="showNotes" style="padding:0">What's new in this version</button></p>
+        <h3 class="opt-head">Your folder pairs and settings</h3>
+        <p class="hint">Save them to a file to keep a copy or set up another PC, or bring in the folder pairs you made in Microsoft SyncToy.</p>
+        <div class="button-row">
+          <button class="btn" type="button" id="exportSettings">Export…</button>
+          <button class="btn" type="button" id="importSettings">Import…</button>
+          <button class="btn" type="button" id="importSyncToy">Import from SyncToy…</button>
+        </div>
         <p id="settingsError" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="sheet-foot">
@@ -286,6 +334,19 @@
       <footer class="sheet-foot">
         <button class="btn primary" value="ok">Close</button>
       </footer>
+    </form>
+  </dialog>
+
+  <dialog id="importDialog" class="sheet">
+    <form method="dialog">
+      <header class="sheet-head">
+        <h2 id="importTitle">Import</h2>
+        <button class="icon-btn" value="cancel" formnovalidate aria-label="Close">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </header>
+      <div class="sheet-body" id="importBody"></div>
+      <footer class="sheet-foot" id="importFoot"></footer>
     </form>
   </dialog>
 

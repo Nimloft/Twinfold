@@ -82,6 +82,7 @@
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let cancelled = false;
+  let paused = false;
 
   const handlers = {
     get_pairs: () => structuredClone(pairs),
@@ -153,6 +154,19 @@
     open_folder: () => {},
     open_log: () => {},
     cancel: () => { cancelled = true; },
+    pause: ({ on }) => { paused = on; },
+    export_settings: async () => { await wait(200); },
+    import_settings: async () => { await wait(300); return { added: [], skipped: ['Photos backup'], settings: false, warnings: [] }; },
+    synctoy_find: async () => { await wait(400); return { path: 'C:\\Users\\you\\AppData\\Local\\Microsoft\\SyncToy\\2.0\\SyncToyData.dat', pairs: [
+      { name: 'Camera roll', left: 'C:\\Users\\you\\Pictures\\Camera Roll', right: 'E:\\Backup\\Camera Roll', mode: 'echo', mode_known: true, active: true, include: [], exclude: ['Thumbs.db'], left_exists: true, right_exists: true },
+      { name: 'Thesis', left: 'C:\\Users\\you\\Documents\\Thesis', right: '\\\\nas\\home\\Thesis', mode: 'synchronize', mode_known: false, active: true, include: [], exclude: [], left_exists: true, right_exists: false },
+    ] }; },
+    import_synctoy: async ({ pairs: list }) => { await wait(200);
+      const added = list.map((x, i) => ({ id: `st${Date.now()}${i}`, name: x.name, left: x.left, right: x.right, mode: x.mode, active: x.active, last_run: null,
+        options: { include: x.include, exclude: x.exclude, skip_hidden: false, skip_system: true, skip_read_only: false, compare_contents: false, use_recycle_bin: true, parallel_copies: 4 },
+        schedule: { ...off }, auto: { on_connect: false, watch: false, watch_delay_secs: 60 } }));
+      pairs = [...pairs, ...added]; return added; },
+    copy_in_use_as_admin: async ({ items }) => { await wait(900); return { counts: { copied: items.length, created: 0, renamed: 0, deleted: 0 }, errors: [], failure: null }; },
     preview: async ({ id }) => {
       await wait(500);
       const extra = id === 'p1' && !shot ? Array.from({ length: 240 }, (_, i) => ({ id: ops.length + i, expect: null, action: 'copy', target: 'right',
@@ -161,7 +175,9 @@
         has_history: id !== 'p3', left_count: 18_204, right_count: 18_111, ops: [...structuredClone(ops), ...extra],
         delete_alert: id === 'p2' && !shot ? 'This run would delete 6,412 of the 18,111 files on the right (35%), more than this pair\'s limit of 25%.' : null,
         skipped: [{ rel: 'Albums/notes.txt', note: 'Changed on the right only; Echo doesn\'t copy right to left' }],
-        warnings: id === 'p2' && !shot ? ['Left: Couldn\'t read Private: Access is denied. (os error 5)'] : [] };
+        warnings: id === 'p2' && !shot ? ['Left: Couldn\'t read Private: Access is denied. (os error 5)'] : [],
+        held: id === 'p1' ? 3 : 0,
+        notes: id === 'p1' && !shot ? ['The drive "Backup" is now F: instead of E:, so the right folder is now F:\\Backup\\Pictures.', '3 files are left alone because of this pair\'s size or date limits.'] : [] };
     },
     run: async ({ ids }) => {
       cancelled = false;
@@ -172,13 +188,19 @@
         await wait(400);
         const total = ops.length, bytesTotal = ops.reduce((a, o) => a + o.size, 0);
         let bytesDone = 0;
+        // Slow enough to show the speed, time left and Pause.
         for (let n = 0; n < total && !cancelled; n++) {
-          bytesDone += ops[n].size;
-          emit('progress', { pairId: id, pairIndex: i, pairCount: ids.length, phase: 'copying', done: n, total, bytesDone, bytesTotal, current: ops[n].rel });
-          await wait(220);
+          for (let k = 0; k < 4 && !cancelled; k++) {
+            while (paused && !cancelled) { emit('progress', { pairId: id, pairIndex: i, pairCount: ids.length, phase: 'copying', done: n, total, bytesDone, bytesTotal, current: ops[n].rel, paused: true }); await wait(300); }
+            bytesDone += ops[n].size / 4;
+            emit('progress', { pairId: id, pairIndex: i, pairCount: ids.length, phase: 'copying', done: n, total, bytesDone, bytesTotal, current: ops[n].rel, paused: false });
+            await wait(250);
+          }
         }
+        paused = false;
+        const inUse = id === 'p2' ? [{ rel: 'Mail/Outlook.pst', action: 'copy', target: 'right', message: 'It\'s open in another program, so Windows wouldn\'t let Twinfold read it. Close it and run again, or turn on "Copy files that are in use" in the pair\'s options.', in_use: true }] : [];
         const r = { pair_id: id, pair_name: p.name, started_at: new Date().toISOString(), duration_ms: 2400, planned: total,
-          counts: { copied: 5, created: 1, renamed: 1, deleted: 2 }, bytes: bytesDone, skipped: [], errors: [], warnings: [], failure: null, cancelled };
+          counts: { copied: 5, created: 1, renamed: 1, deleted: 2 }, bytes: bytesDone, skipped: [], errors: cancelled ? [] : inUse, warnings: [], failure: null, cancelled };
         p.last_run = { at: r.started_at, ok: !cancelled, summary: cancelled ? 'Cancelled' : `5 copied (${(bytesDone / 1048576).toFixed(1)} MB), 1 renamed, 2 deleted` };
         reports.push(r);
       }
@@ -199,5 +221,7 @@
     invoke: async (cmd, args = {}) => handlers[cmd](args),
     listen: async (ev, cb) => { (listeners[ev] ||= []).push(cb); },
     pick: async () => prompt('Folder path (browser preview)') || null,
+    pickFile: async () => prompt('File path (browser preview)', 'C:\\Users\\you\\Documents\\Twinfold settings.json') || null,
+    saveFile: async (name) => prompt('Save as (browser preview)', `C:\\Users\\you\\Documents\\${name}`) || null,
   };
 })();

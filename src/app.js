@@ -3,7 +3,13 @@
 // ---------- backend bridge (Tauri, or the browser mock for design work) ----------
 const T = window.__TAURI__;
 const api = T
-  ? { invoke: T.core.invoke, listen: T.event.listen, pick: () => T.dialog.open({ directory: true, multiple: false }) }
+  ? {
+      invoke: T.core.invoke,
+      listen: T.event.listen,
+      pick: () => T.dialog.open({ directory: true, multiple: false }),
+      pickFile: (name, extensions) => T.dialog.open({ multiple: false, directory: false, filters: [{ name, extensions }] }),
+      saveFile: (defaultPath) => T.dialog.save({ defaultPath, filters: [{ name: 'Twinfold settings', extensions: ['json'] }] }),
+    }
   : window.TwinfoldMock;
 
 // ---------- state ----------
@@ -420,6 +426,7 @@ function renderPlan(v) {
   const ops = plan.ops;
   const banners = [];
   if (!plan.has_history) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">First run for this pair: nothing will be deleted. From the next run on, Twinfold remembers what both folders looked like and can follow deletes and renames.</div></div>`);
+  for (const n of plan.notes || []) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">${esc(n)}</div></div>`);
   if (plan.delete_alert) banners.push(`<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>Large delete.</b> ${esc(plan.delete_alert)} Check the Deletes below before running. Scheduled runs of this pair stop rather than do this.</div></div>`);
   const build = buildFolderSteps(plan.ops, current());
   if (build) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>${build.count.toLocaleString()} of these steps are inside build or dependency folders</b> (${build.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them. Copies already on the other side are left alone.
@@ -496,23 +503,55 @@ function renderSkips(skips) {
 }
 
 // ---------- progress & reports ----------
+// Copy speed over the last few seconds, from progress samples.
+function noteSpeed(pr) {
+  const r = S.running;
+  const now = performance.now();
+  if (!r.samples || r.samplesPair !== pr.pairId || pr.phase !== 'copying' || pr.paused) {
+    r.samples = [];
+    r.samplesPair = pr.pairId;
+    if (pr.phase !== 'copying' || pr.paused) return;
+  }
+  r.samples.push({ t: now, b: pr.bytesDone });
+  while (r.samples.length > 2 && now - r.samples[0].t > 6000) r.samples.shift();
+}
+
+function speedLine(pr) {
+  const sm = S.running.samples || [];
+  if (sm.length < 2 || !pr.bytesTotal) return '';
+  const dt = (sm.at(-1).t - sm[0].t) / 1000;
+  if (dt < 1.5) return '';
+  const rate = (sm.at(-1).b - sm[0].b) / dt;
+  if (rate <= 0) return '';
+  const left = (pr.bytesTotal - pr.bytesDone) / rate;
+  const eta = left < 60 ? 'less than a minute left' : left < 3600 ? `about ${Math.round(left / 60)} min left` : `about ${(left / 3600).toFixed(1)} h left`;
+  return `${bytes(rate)}/s · ${eta}`;
+}
+
 function renderProgress() {
   const pr = S.running.progress;
   const pair = pr && S.pairs.find((p) => p.id === pr.pairId);
   const multi = S.running.ids.length > 1;
+  const paused = !!(pr?.paused || S.running.paused);
   let pct = 0;
-  let line = 'Scanning folders…';
+  let line = pr?.phase === 'before' ? 'Running the before-sync command…' : pr?.phase === 'after' ? 'Running the after-sync command…' : 'Scanning folders…';
   let indeterminate = true;
   if (pr && pr.phase === 'copying' && pr.total > 0) {
     indeterminate = false;
     pct = pr.bytesTotal > 0 ? (pr.bytesDone / pr.bytesTotal) * 100 : (pr.done / pr.total) * 100;
     line = `${pr.done.toLocaleString()} of ${pr.total.toLocaleString()} steps${pr.bytesTotal ? ` · ${bytes(pr.bytesDone)} of ${bytes(pr.bytesTotal)}` : ''}`;
   }
-  return `<div class="panel progress-panel">
-    <div class="top"><b>${multi && pair ? `${esc(pair.name)} (${pr.pairIndex + 1} of ${pr.pairCount})` : 'Syncing'}</b><span class="muted">${line}</span></div>
+  const speed = !paused && pr ? speedLine(pr) : '';
+  const canPause = pr && pr.phase === 'copying';
+  return `<div class="panel progress-panel ${paused ? 'paused' : ''}">
+    <div class="top"><b>${multi && pair ? `${esc(pair.name)} (${pr.pairIndex + 1} of ${pr.pairCount})` : paused ? 'Paused' : 'Syncing'}</b><span class="muted">${line}</span></div>
     <div class="bar ${indeterminate ? 'indeterminate' : ''}"><i style="width:${indeterminate ? '' : Math.min(100, pct).toFixed(1) + '%'}"></i></div>
-    <div class="current">${esc(pr?.current || '')}</div>
-    <div style="margin-top:16px;text-align:right"><button class="btn" data-act="cancel">Cancel</button></div>
+    <div class="current">${paused ? 'Paused. Copying carries on from where it stopped when you resume.' : esc(pr?.current || '')}</div>
+    ${speed ? `<div class="muted speed">${esc(speed)}</div>` : ''}
+    <div class="progress-actions">
+      ${canPause ? `<button class="btn" data-act="${paused ? 'resume' : 'pause'}">${paused ? 'Resume' : 'Pause'}</button>` : ''}
+      <button class="btn" data-act="cancel">Cancel</button>
+    </div>
   </div>`;
 }
 
@@ -533,10 +572,32 @@ function renderReport(r, p) {
       <div class="stat"><b>${c.deleted.toLocaleString()}</b><span>deleted</span></div>
       <div class="stat"><b>${(r.errors.length + r.skipped.length).toLocaleString()}</b><span>failed or left alone</span></div>
     </div>
+    ${inUse(r).length ? `<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>${inUse(r).length} file${inUse(r).length === 1 ? ' was' : 's were'} open in another program.</b> Twinfold can copy ${inUse(r).length === 1 ? 'it' : 'them'} from a shadow copy of the drive. Windows asks for administrator permission first.
+      <div class="banner-actions"><button class="btn" data-act="copy-in-use" ${S.running ? 'disabled' : ''}>Copy files in use as administrator</button></div></div></div>` : ''}
     ${r.errors.length ? `<h4>Failed</h4><ul>${r.errors.slice(0, 200).map((e) => `<li><span class="rel">${esc(e.rel)}</span> — <span class="err">${esc(e.message)}</span></li>`).join('')}</ul>` : ''}
     ${r.skipped.length ? `<h4>Left alone</h4><ul>${r.skipped.slice(0, 200).map((s) => `<li><span class="rel">${esc(s.rel)}</span> — ${esc(s.note)}</li>`).join('')}</ul>` : ''}
     ${r.warnings.length ? `<h4>Warnings</h4><ul>${r.warnings.slice(0, 50).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
   </div>`;
+}
+
+const inUse = (r) => (r?.errors || []).filter((e) => e.in_use && e.action === 'copy');
+
+async function copyInUse(p) {
+  const v = view(p.id);
+  const items = inUse(v.report).map((e) => ({ rel: e.rel, target: e.target }));
+  if (!items.length) return;
+  S.running = { ids: [p.id], progress: null };
+  render();
+  try {
+    const r = await api.invoke('copy_in_use_as_admin', { id: p.id, items });
+    const still = r.errors.length;
+    v.report = { ...v.report, errors: v.report.errors.filter((e) => !(e.in_use && e.action === 'copy')).concat(r.errors) };
+    toast(r.failure ? r.failure : still ? `Copied ${r.counts.copied}; ${still} still couldn't be copied` : `Copied ${r.counts.copied} file${r.counts.copied === 1 ? '' : 's'} that ${r.counts.copied === 1 ? 'was' : 'were'} in use`);
+  } catch (err) {
+    toast(String(err));
+  }
+  S.running = null;
+  await loadPairs();
 }
 
 function renderRunAll() {
@@ -626,6 +687,16 @@ function openPairDialog(p) {
   form.archive_keep_days.value = o.archive_keep_days;
   form.max_delete_percent.value = o.max_delete_percent;
   form.on_conflict.value = o.on_conflict || 'newer';
+  form.max_size_mb.value = o.max_size ? Math.round(o.max_size / 1048576) : '';
+  form.min_size_kb.value = o.min_size ? Math.round(o.min_size / 1024) : '';
+  form.max_age_days.value = o.max_age_days || '';
+  form.parallel_copies.value = String([1, 2, 4, 8].includes(o.parallel_copies) ? o.parallel_copies : 4);
+  form.copy_in_use.checked = !!o.copy_in_use;
+  form.before_run.value = o.before_run || '';
+  form.after_run.value = o.after_run || '';
+  form.stop_if_before_fails.checked = o.stop_if_before_fails !== false;
+  $('#hooksSection').open = !!(o.before_run || o.after_run);
+  updateHooksSummary();
   const auto = { on_connect: false, watch: false, watch_delay_secs: 60, ...(p?.auto || {}) };
   form.auto_connect.checked = auto.on_connect;
   form.auto_watch.checked = auto.watch;
@@ -645,7 +716,7 @@ function openPairDialog(p) {
   $('#scheduleSection').open = s.enabled;
   updateScheduleFields();
   updateArchiveFields();
-  $('.advanced:not(#scheduleSection):not(#autoSection)').open = !!(o.include.length || o.exclude.length || o.archive);
+  $('.advanced:not(#scheduleSection):not(#autoSection):not(#hooksSection)').open = !!(o.include.length || o.exclude.length || o.archive || o.max_size || o.min_size || o.max_age_days || o.copy_in_use);
   $('#pairError').hidden = true;
   $('#pairDialog').showModal();
   form.name.focus();
@@ -670,6 +741,11 @@ function updateAutoFields() {
   $('[data-watch]').hidden = !form.auto_watch.checked;
   const on = [form.auto_connect.checked && 'when the drive is connected', form.auto_watch.checked && 'when files change'].filter(Boolean);
   $('#autoSummary').textContent = on.length ? `· ${on.join(', ')}` : '· off';
+}
+
+function updateHooksSummary() {
+  const on = [form.before_run.value.trim() && 'before', form.after_run.value.trim() && 'after'].filter(Boolean);
+  $('#hooksSummary').textContent = on.length ? `· ${on.join(' and ')} each sync` : '· none';
 }
 
 function updateArchiveFields() {
@@ -703,7 +779,10 @@ form.addEventListener('change', (e) => {
   if (e.target.name === 'archive') updateArchiveFields();
   if (e.target.name?.startsWith('auto_')) updateAutoFields();
 });
-form.addEventListener('input', (e) => { if (e.target.name === 'sched_time') updateScheduleFields(); });
+form.addEventListener('input', (e) => {
+  if (e.target.name === 'sched_time') updateScheduleFields();
+  if (e.target.name === 'before_run' || e.target.name === 'after_run') updateHooksSummary();
+});
 
 form.addEventListener('submit', async (e) => {
   if (e.submitter?.value !== 'save') return;
@@ -736,7 +815,16 @@ form.addEventListener('submit', async (e) => {
       archive_keep_days: clampInt(form.archive_keep_days.value, 0, 3650, 30),
       max_delete_percent: clampInt(form.max_delete_percent.value, 0, 100, 25),
       on_conflict: form.on_conflict.value || 'newer',
+      max_size: clampInt(form.max_size_mb.value, 0, 1e9, 0) * 1048576,
+      min_size: clampInt(form.min_size_kb.value, 0, 1e9, 0) * 1024,
+      max_age_days: clampInt(form.max_age_days.value, 0, 36500, 0),
+      parallel_copies: +form.parallel_copies.value || 4,
+      copy_in_use: form.copy_in_use.checked,
+      before_run: form.before_run.value.trim(),
+      after_run: form.after_run.value.trim(),
+      stop_if_before_fails: form.stop_if_before_fails.checked,
     },
+    drives: old?.drives ?? {},
   };
   const btn = $('#pairSave');
   btn.disabled = true;
@@ -827,6 +915,127 @@ settingsForm.addEventListener('submit', async (e) => {
   } catch (err) {
     $('#settingsError').textContent = String(err);
     $('#settingsError').hidden = false;
+  }
+});
+
+// ---------- export, import, SyncToy ----------
+const importDialog = $('#importDialog');
+let synctoy = null; // { path, pairs, chosen: [{ on, name, mode }] } or { error }
+
+$('#exportSettings').addEventListener('click', async () => {
+  try {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const path = await api.saveFile(`Twinfold settings ${stamp}.json`);
+    if (!path) return;
+    await api.invoke('export_settings', { path });
+    toast(`Saved to ${path}`);
+  } catch (e) {
+    toast(String(e));
+  }
+});
+
+$('#importSettings').addEventListener('click', async () => {
+  let path;
+  try {
+    path = await api.pickFile('Twinfold settings', ['json']);
+  } catch (e) {
+    return toast(String(e));
+  }
+  if (!path) return;
+  $('#importTitle').textContent = 'Import settings';
+  $('#importBody').innerHTML = `<p>Adds the folder pairs saved in <b>${esc(path.split(/[\\/]/).pop())}</b>. Pairs with the same name as one you already have are skipped, and nothing in your folders changes until you run a pair.</p>
+    <label class="toggle"><input type="checkbox" id="importWithSettings"> Also use its settings (notifications, updates, warnings, starting with Windows)</label>`;
+  $('#importFoot').innerHTML = '<button class="btn" value="cancel">Cancel</button><button class="btn primary" type="button" data-import="settings">Import</button>';
+  importDialog.dataset.path = path;
+  importDialog.showModal();
+});
+
+async function openSyncToy(path = null) {
+  $('#importTitle').textContent = 'Import from SyncToy';
+  $('#importBody').innerHTML = '<p>Looking for SyncToy’s folder pairs…</p>';
+  $('#importFoot').innerHTML = '<button class="btn" value="cancel">Cancel</button>';
+  if (!importDialog.open) importDialog.showModal();
+  try {
+    const found = await api.invoke('synctoy_find', { path });
+    synctoy = found && { ...found, chosen: found.pairs.map((p) => ({ on: true, name: p.name, mode: p.mode })) };
+  } catch (e) {
+    synctoy = { error: String(e) };
+  }
+  renderSyncToy();
+}
+
+function renderSyncToy() {
+  const body = $('#importBody');
+  const foot = $('#importFoot');
+  const browse = '<button class="btn" type="button" data-import="synctoy-browse">Choose a file…</button>';
+  if (!synctoy || synctoy.error) {
+    body.innerHTML = synctoy?.error
+      ? `<p class="form-error">${esc(synctoy.error)}</p>`
+      : '<p>SyncToy’s folder pairs weren’t found on this PC. SyncToy keeps them in <code>SyncToyData.dat</code>, in <code>%LOCALAPPDATA%\\Microsoft\\SyncToy\\2.0</code>. If you copied that file from another PC, choose it.</p>';
+    foot.innerHTML = `<button class="btn" value="cancel">Close</button>${browse}`;
+    return;
+  }
+  const n = synctoy.chosen.filter((c) => c.on).length;
+  const guessed = synctoy.pairs.some((p) => !p.mode_known);
+  const pathLine = (label, v, ok) => `<div>${label}: ${esc(v)}${ok ? '' : ' <span class="missing">(not found on this PC right now)</span>'}</div>`;
+  body.innerHTML = `<p>Found ${synctoy.pairs.length} folder pair${synctoy.pairs.length === 1 ? '' : 's'} in <code>${esc(synctoy.path)}</code>. Check each one’s name and action, then import. Nothing is copied until you run a pair, and the first run of each never deletes anything.${guessed ? ' <b>Some actions couldn’t be read, so check them.</b>' : ''}</p>
+    <div class="import-list">${synctoy.pairs.map((p, i) => {
+      const c = synctoy.chosen[i];
+      return `<div class="import-row ${c.on ? '' : 'off'}">
+        <input type="checkbox" data-st-on="${i}" ${c.on ? 'checked' : ''} aria-label="Import this pair">
+        <div><input type="text" data-st-name="${i}" value="${esc(c.name)}" aria-label="Name">
+          <div class="paths">${pathLine('Left', p.left, p.left_exists)}${pathLine('Right', p.right, p.right_exists)}${p.exclude.length ? `<div>Excludes ${esc(p.exclude.join(', '))}</div>` : ''}</div></div>
+        <div><select data-st-mode="${i}" aria-label="Action">${Object.entries(MODE).map(([k, m]) => `<option value="${k}" ${c.mode === k ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
+          ${p.mode_known ? '' : '<span class="guess">Couldn’t read it; check</span>'}</div>
+      </div>`;
+    }).join('')}</div>`;
+  foot.innerHTML = `<button class="btn" value="cancel">Cancel</button>${browse}<button class="btn primary" type="button" data-import="synctoy" ${n ? '' : 'disabled'}>Import ${n} pair${n === 1 ? '' : 's'}</button>`;
+}
+
+$('#importSyncToy').addEventListener('click', () => { $('#settingsDialog').close(); openSyncToy(); });
+
+importDialog.addEventListener('change', (e) => {
+  const t = e.target;
+  if (!synctoy?.chosen) return;
+  if (t.dataset.stOn !== undefined) { synctoy.chosen[+t.dataset.stOn].on = t.checked; renderSyncToy(); }
+  if (t.dataset.stMode !== undefined) synctoy.chosen[+t.dataset.stMode].mode = t.value;
+});
+importDialog.addEventListener('input', (e) => {
+  if (synctoy?.chosen && e.target.dataset.stName !== undefined) synctoy.chosen[+e.target.dataset.stName].name = e.target.value;
+});
+
+importDialog.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-import]');
+  if (!btn) return;
+  const act = btn.dataset.import;
+  if (act === 'synctoy-browse') {
+    const path = await api.pickFile('SyncToy data', ['dat']).catch(() => null);
+    if (path) openSyncToy(path);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (act === 'settings') {
+      const r = await api.invoke('import_settings', { path: importDialog.dataset.path, withSettings: $('#importWithSettings').checked });
+      importDialog.close();
+      $('#settingsDialog').close();
+      const parts = [`Added ${r.added.length} folder pair${r.added.length === 1 ? '' : 's'}`];
+      if (r.skipped.length) parts.push(`skipped ${r.skipped.join(', ')} (already here)`);
+      if (r.settings) parts.push('settings imported');
+      toast(parts.join('; ') + (r.warnings.length ? `. ${r.warnings.join(' ')}` : ''));
+      if (r.added[0]) S.selected = r.added[0].id;
+    } else if (act === 'synctoy') {
+      const pairs = synctoy.pairs.map((p, i) => ({ ...p, ...synctoy.chosen[i] })).filter((p) => p.on)
+        .map((p) => ({ name: p.name, left: p.left, right: p.right, mode: p.mode, active: p.active, include: p.include, exclude: p.exclude }));
+      const added = await api.invoke('import_synctoy', { pairs });
+      importDialog.close();
+      toast(`Imported ${added.length} folder pair${added.length === 1 ? '' : 's'} from SyncToy. Preview each one before its first run.`);
+      if (added[0]) S.selected = added[0].id;
+    }
+    await loadPairs();
+  } catch (err) {
+    toast(String(err));
+    btn.disabled = false;
   }
 });
 
@@ -1012,6 +1221,14 @@ main.addEventListener('click', async (e) => {
     case 'preview': return p && doPreview(p);
     case 'run': return p && doRun([p.id]);
     case 'cancel': return api.invoke('cancel');
+    case 'pause':
+    case 'resume':
+      if (!S.running) return;
+      S.running.paused = act === 'pause';
+      await api.invoke('pause', { on: S.running.paused }).catch((err) => toast(String(err)));
+      if (S.running.progress) S.running.progress.paused = S.running.paused;
+      return render();
+    case 'copy-in-use': return p && copyInUse(p);
     case 'tab-sync':
     case 'tab-history':
     case 'tab-restore': {
@@ -1067,7 +1284,7 @@ main.addEventListener('click', async (e) => {
     case 'more': { const v = view(p.id); v.limit += PAGE; return render(); }
     case 'forget':
       render();
-      if (p && await confirmBox('Forget sync history?', `Twinfold will treat the next run of “${p.name}” like a first run: it merges both folders and deletes nothing. Use this after restoring a backup or reconnecting a drive under a new letter.`, 'Forget history')) {
+      if (p && await confirmBox('Forget sync history?', `Twinfold will treat the next run of “${p.name}” like a first run: it merges both folders and deletes nothing. Use this after restoring a backup or moving the folders somewhere new. (A drive that comes back under another letter is followed automatically.)`, 'Forget history')) {
         await api.invoke('reset_history', { id: p.id }).catch((err) => toast(String(err)));
         Object.assign(view(p.id), { plan: null, report: null, error: null });
         toast('Sync history forgotten');
@@ -1143,6 +1360,7 @@ document.addEventListener('keydown', (e) => {
 api.listen('progress', (ev) => {
   if (!S.running) return;
   S.running.progress = ev.payload;
+  noteSpeed(ev.payload);
   // Repaint just the bits that change, not the whole page.
   const sel = S.selected;
   if (sel === 'runall' || S.running.ids.includes(sel)) {

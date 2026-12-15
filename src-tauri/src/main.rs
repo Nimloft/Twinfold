@@ -6,9 +6,12 @@
 //!   Twinfold.exe --tray       start hidden in the notification area (used by "Start with Windows")
 //!   Twinfold.exe --run <id>   sync one pair with no window and exit (used by scheduled tasks)
 //!   Twinfold.exe --run-all    sync every active pair with no window and exit
+//!   Twinfold.exe --copy-in-use <job>  copy files in use as administrator (see elevate.rs)
 
 mod auto;
 mod backup;
+mod elevate;
+mod imports;
 mod notify;
 mod schedule;
 mod updater;
@@ -23,6 +26,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use twinfold_engine as eng;
+
+/// Starts a console program without flashing a window.
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct AppState {
     store: eng::Store,
@@ -314,6 +320,7 @@ struct ProgressEvent {
     bytes_done: u64,
     bytes_total: u64,
     current: String,
+    paused: bool,
 }
 
 #[derive(Serialize)]
@@ -401,7 +408,7 @@ fn save_settings(app: AppHandle, settings: eng::AppSettings) -> Result<eng::AppS
 }
 
 /// HKCU\...\Run, the per-user "start when I sign in" list (Task Manager → Startup apps).
-fn set_start_with_windows(on: bool) -> Result<(), String> {
+pub(crate) fn set_start_with_windows(on: bool) -> Result<(), String> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
@@ -436,6 +443,15 @@ fn open_log(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn cancel(app: AppHandle) {
     state(&app).cancel.store(true, Ordering::SeqCst);
+}
+
+/// Pauses or resumes the sync in progress.
+#[tauri::command]
+fn pause(app: AppHandle, on: bool) {
+    eng::set_paused(on);
+    if state(&app).busy.load(Ordering::SeqCst) {
+        set_tray_tooltip(&app, if on { "Twinfold — paused" } else { "Twinfold — syncing…" });
+    }
 }
 
 // ---------- preview & run ----------
@@ -498,9 +514,24 @@ async fn run(
                 bytes_done: p.map_or(0, |p| p.bytes_done),
                 bytes_total: p.map_or(0, |p| p.bytes_total),
                 current: p.map(|p| p.current.clone()).unwrap_or_default(),
+                paused: p.is_some_and(|p| p.paused),
+            };
+            set_tray_tooltip(&emitter, &format!("Twinfold — syncing {}", pair.name));
+            // The pair's before-sync command runs first, even before a previewed plan.
+            if !pair.options.before_run.trim().is_empty() {
+                let _ = emitter.emit("progress", event("before", None));
+            }
+            let before = match eng::before_sync(&pair) {
+                Ok(w) => w,
+                Err(e) => {
+                    let mut r = eng::RunReport::failed(&pair.id, &pair.name, e);
+                    eng::after_sync(&pair, &mut r);
+                    let _ = store.record_run(&r, "app");
+                    reports.push(r);
+                    continue;
+                }
             };
             let _ = emitter.emit("progress", event("scanning", None));
-            set_tray_tooltip(&emitter, &format!("Twinfold — syncing {}", pair.name));
             // A previewed plan was seen (and any mass-delete warning confirmed) in the
             // window. One made here wasn't, so it gets the same check as a scheduled run.
             let plan = match stored.get(id) {
@@ -513,7 +544,8 @@ async fn run(
             let plan = match plan {
                 Ok(p) => p,
                 Err(e) => {
-                    let r = eng::RunReport::failed(&pair.id, &pair.name, e);
+                    let mut r = eng::RunReport::failed(&pair.id, &pair.name, e);
+                    eng::after_sync(&pair, &mut r);
                     let _ = store.record_run(&r, "app");
                     reports.push(r);
                     continue;
@@ -534,6 +566,12 @@ async fn run(
                 },
                 &cancel,
             );
+            let mut report = report;
+            report.warnings.extend(before);
+            if !pair.options.after_run.trim().is_empty() {
+                let _ = emitter.emit("progress", event("after", None));
+            }
+            eng::after_sync(&pair, &mut report);
             let _ = store.record_run(&report, "app");
             reports.push(report);
         }
@@ -678,6 +716,9 @@ fn main() {
     if args.iter().any(|a| a == "--run-all") {
         std::process::exit(run_headless(None));
     }
+    if let Some(i) = args.iter().position(|a| a == "--copy-in-use") {
+        std::process::exit(elevate::copy_in_use_helper(args.get(i + 1).map(String::as_str).unwrap_or_default()));
+    }
     let start_hidden = args.iter().any(|a| a == "--tray");
 
     let store = eng::Store::open_default();
@@ -739,6 +780,7 @@ fn main() {
             open_folder,
             open_log,
             cancel,
+            pause,
             preview,
             run,
             get_health,
@@ -759,7 +801,12 @@ fn main() {
             backup::verify_pair,
             backup::repair_pair,
             backup::choose_conflict,
-            backup::archive_folder
+            backup::archive_folder,
+            elevate::copy_in_use_as_admin,
+            imports::export_settings,
+            imports::import_settings,
+            imports::synctoy_find,
+            imports::import_synctoy
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");

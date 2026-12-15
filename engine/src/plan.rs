@@ -64,8 +64,9 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Unreadable on either side, or held back there by a size or date limit.
     fn blocked(&self, key: &str) -> bool {
-        self.left.blocked(key) || self.right.blocked(key)
+        self.left.ignored(key) || self.right.ignored(key)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -312,5 +313,7 @@ pub fn plan(pair: &FolderPair, left: &Tree, right: &Tree, snap: &Snapshot) -> Pl
         skipped: p.skipped,
         warnings,
         delete_alert: None,
+        held: left.held.len() + right.held.len(),
+        notes: vec![],
     }
 }

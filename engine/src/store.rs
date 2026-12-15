@@ -3,7 +3,7 @@
 
 use crate::exec::RunReport;
 use crate::health::HistoryEntry;
-use crate::model::{AppSettings, FolderPair, LastRun, Stamp};
+use crate::model::{AppSettings, Drives, FolderPair, LastRun, Stamp};
 use crate::verify::VerifyReport;
 use crate::state::{norm_root, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,35 @@ struct ConfigFile {
     #[serde(default)]
     settings: AppSettings,
     pairs: Vec<FolderPair>,
+}
+
+/// What "Export settings" writes: every folder pair and the app's settings.
+#[derive(Serialize, Deserialize)]
+pub struct SettingsExport {
+    /// Always "twinfold-settings", so other JSON files are recognised as not ours.
+    pub format: String,
+    pub version: u32,
+    pub exported_at: String,
+    #[serde(default)]
+    pub settings: AppSettings,
+    pub pairs: Vec<FolderPair>,
+}
+
+const EXPORT_FORMAT: &str = "twinfold-settings";
+
+/// What an import did.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportSummary {
+    /// Pairs added, as saved (with new ids).
+    pub added: Vec<FolderPair>,
+    /// Names of pairs left out because a pair with that name already exists.
+    pub skipped: Vec<String>,
+    pub settings: bool,
+}
+
+/// The drives each folder of a pair is on, as they are now.
+pub fn drives_of(pair: &FolderPair) -> Drives {
+    Drives { left: crate::drives::drive_of(&pair.left), right: crate::drives::drive_of(&pair.right) }
 }
 
 /// Held while a pair is syncing. The lock file is opened without sharing, so a second
@@ -270,6 +299,7 @@ impl Store {
         pair.right = pair.right.trim().to_string();
         validate_pair(&pair)?;
         pair.schedule.validate()?;
+        pair.drives = drives_of(&pair);
         let mut pairs = self.load_pairs()?;
         if pairs.iter().any(|p| p.id != pair.id && p.name.eq_ignore_ascii_case(&pair.name)) {
             return Err(format!("There's already a folder pair called \"{}\".", pair.name));
@@ -294,6 +324,132 @@ impl Store {
         }
         self.save_pairs(&pairs)?;
         Ok(pair)
+    }
+
+/// Points a pair at folders whose drive changed letter, keeping its sync history.
+    pub fn relocate(&self, old: &FolderPair, moved: &FolderPair, notes: &[String]) -> Result<(), String> {
+        let mut snap = self.load_snapshot(&old.id);
+        if !snap.entries.is_empty() && snap.matches(&old.left, &old.right) {
+            snap.left_root = moved.left.clone();
+            snap.right_root = moved.right.clone();
+            self.save_snapshot(&old.id, &snap)?;
+        }
+        let mut pairs = self.load_pairs()?;
+        if let Some(p) = pairs.iter_mut().find(|p| p.id == old.id) {
+            p.left = moved.left.clone();
+            p.right = moved.right.clone();
+            self.save_pairs(&pairs)?;
+        }
+        for n in notes {
+            self.log_line(&format!("{}: {n}", old.name));
+        }
+        Ok(())
+    }
+
+    /// Remembers which drives a pair's folders are on, if that changed.
+    pub fn remember_drives(&self, pair: &FolderPair) {
+        let now = drives_of(pair);
+        // A drive that can't be read right now isn't forgotten.
+        let next = Drives { left: now.left.or(pair.drives.left.clone()), right: now.right.or(pair.drives.right.clone()) };
+        if next == pair.drives {
+            return;
+        }
+        if let Ok(mut pairs) = self.load_pairs() {
+            if let Some(p) = pairs.iter_mut().find(|p| p.id == pair.id) {
+                p.drives = next;
+                let _ = self.save_pairs(&pairs);
+            }
+        }
+    }
+
+    /// Every folder pair and the app settings, as JSON, for moving to another PC or
+    /// keeping a copy. Run results and history aren't included.
+    pub fn export_json(&self) -> Result<String, String> {
+        let cfg = self.load_config()?;
+        let pairs = cfg
+            .pairs
+            .into_iter()
+            .map(|mut p| {
+                p.last_run = None;
+                p.schedule_since = None;
+                p
+            })
+            .collect();
+        let mut settings = cfg.settings;
+        settings.task_exe = String::new();
+        settings.last_version = String::new();
+        let export = SettingsExport {
+            format: EXPORT_FORMAT.into(),
+            version: 1,
+            exported_at: chrono::Local::now().to_rfc3339(),
+            settings,
+            pairs,
+        };
+        serde_json::to_string_pretty(&export).map_err(|e| e.to_string())
+    }
+
+    /// Adds the pairs from an export. Pairs whose name is already taken are left out, and
+    /// folders aren't checked (they may be on drives this PC doesn't have yet).
+    /// `with_settings` also takes the export's app settings.
+    pub fn import_json(&self, text: &str, with_settings: bool) -> Result<ImportSummary, String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let export: SettingsExport =
+            serde_json::from_str(text).map_err(|_| "That file isn't a Twinfold settings export.".to_string())?;
+        if export.format != EXPORT_FORMAT {
+            return Err("That file isn't a Twinfold settings export.".into());
+        }
+        if export.version > 1 {
+            return Err("That export is from a newer version of Twinfold. Update Twinfold, then import it.".into());
+        }
+        let mut pairs = self.load_pairs()?;
+        let mut summary = ImportSummary { added: vec![], skipped: vec![], settings: false };
+        for mut p in export.pairs {
+            if pairs.iter().any(|x| x.name.eq_ignore_ascii_case(&p.name)) {
+                summary.skipped.push(p.name);
+                continue;
+            }
+            p.id = new_id();
+            std::thread::sleep(std::time::Duration::from_micros(2)); // unique ids
+            p.last_run = None;
+            p.schedule_since = Some(chrono::Local::now().to_rfc3339());
+            pairs.push(p.clone());
+            summary.added.push(p);
+        }
+        self.save_pairs(&pairs)?;
+        if with_settings {
+            let mut next = export.settings;
+            let now = self.load_settings();
+            next.task_exe = now.task_exe;
+            next.last_version = now.last_version;
+            self.save_settings(&next)?;
+            summary.settings = true;
+        }
+        Ok(summary)
+    }
+
+    /// Adds pairs (from SyncToy, or anywhere else) without checking their folders.
+    /// Names already taken get " (2)" and so on.
+    pub fn add_pairs_unchecked(&self, new: Vec<FolderPair>) -> Result<Vec<FolderPair>, String> {
+        let mut pairs = self.load_pairs()?;
+        let mut added = vec![];
+        for mut p in new {
+            let base = p.name.trim().to_string();
+            let mut name = base.clone();
+            let mut n = 2;
+            while pairs.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            p.name = name;
+            p.id = new_id();
+            std::thread::sleep(std::time::Duration::from_micros(2));
+            p.schedule_since = Some(chrono::Local::now().to_rfc3339());
+            p.drives = drives_of(&p);
+            pairs.push(p.clone());
+            added.push(p);
+        }
+        self.save_pairs(&pairs)?;
+        Ok(added)
     }
 
     pub fn delete_pair(&self, id: &str) -> Result<(), String> {

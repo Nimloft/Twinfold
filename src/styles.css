@@ -431,3 +431,18 @@ tr.missed-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .file-list { margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 #verifyFoot { flex-wrap: wrap; }
 .radio-list.compact label { padding: 6px 0; }
+
+/* 0.3.0: copying options, settings transfer, SyncToy import, progress speed */
+.inline-field select { height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.button-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+.import-list { display: grid; gap: 8px; margin: 12px 0; }
+.import-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.import-row.off { opacity: .55; }
+.import-row .paths { font-size: 12.5px; color: var(--muted); word-break: break-all; }
+.import-row .paths .missing { color: var(--warn, #b7791f); }
+.import-row input[type=text] { width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; font-weight: 600; margin-bottom: 4px; }
+.import-row select { height: 30px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; }
+.import-row .guess { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.progress-panel .speed { font-variant-numeric: tabular-nums; }
+.progress-panel .progress-actions { margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end; }
+.progress-panel.paused .bar i { opacity: .45; }

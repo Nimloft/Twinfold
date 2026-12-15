@@ -257,6 +257,7 @@ mod tests {
             schedule: s,
             schedule_since: None,
             auto: Default::default(),
+            drives: Default::default(),
         }
     }
 

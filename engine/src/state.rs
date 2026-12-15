@@ -57,13 +57,13 @@ impl Snapshot {
             entries: BTreeMap::new(),
         };
         for (k, e) in &old.entries {
-            if left.blocked(k) || right.blocked(k) {
+            if left.ignored(k) || right.ignored(k) {
                 next.entries.insert(k.clone(), e.clone());
             }
         }
         let keys: BTreeSet<&String> = left.entries.keys().chain(right.entries.keys()).collect();
         for k in keys {
-            if left.blocked(k) || right.blocked(k) {
+            if left.ignored(k) || right.ignored(k) {
                 continue;
             }
             match (left.entries.get(k), right.entries.get(k)) {
