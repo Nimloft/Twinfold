@@ -27,3 +27,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 # Real-time runs: folder change notifications. (Renamed: `notify` is the notifications module.)
 notify_crate = { package = "notify", version = "8" }
+# Notice when the web view drawing the window crashes (see webview_guard.rs).
+webview2-com = "0.39"

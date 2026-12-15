@@ -4,6 +4,11 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-15
+
+### Fixed
+- Twinfold's window could turn black when the web view that draws it crashed, which programs that add overlays to other apps (such as RivaTuner Statistics Server from MSI Afterburner) can cause. Twinfold now reloads the window or rebuilds it.
+
 ## [1.0.0] - 2026-12-15
 
 The first stable release of Twinfold, a modern replacement for Microsoft SyncToy. It brings together everything from the earlier test versions.
@@ -41,5 +46,6 @@ The first stable release of Twinfold, a modern replacement for Microsoft SyncToy
 ### Updates
 - Signed automatic updates: Ask me, Update automatically or Don't check. Twinfold checks when it starts and when you open its window, and shows what's new after it updates.
 
-[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/minimalhandle/Twinfold/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/minimalhandle/Twinfold/releases/tag/v1.0.0

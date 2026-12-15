@@ -12,6 +12,7 @@ mod auto;
 mod backup;
 mod elevate;
 mod imports;
+mod webview_guard;
 mod notify;
 mod schedule;
 mod updater;
@@ -741,6 +742,7 @@ fn main() {
         })
         .setup(move |app| {
             build_tray(app)?;
+            webview_guard::watch(app.handle());
             updater::note_version(app.handle());
             if !start_hidden {
                 show_main(app.handle());
@@ -808,6 +810,14 @@ fn main() {
             imports::synctoy_find,
             imports::import_synctoy
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Twinfold");
+        .build(tauri::generate_context!())
+        .expect("error while running Twinfold")
+        .run(|_app, event| {
+            // Closing the window normally quits, but not while a crashed one is being replaced.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                if webview_guard::rebuilding() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
