@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/preview.png" alt="Twinfold previewing a sync: every copy, rename and delete listed before anything runs" width="820">
+  <img src="docs/screenshots/preview-dark.png" alt="Twinfold previewing a sync: every copy, rename and delete listed before anything runs" width="820">
 </p>
 
 ## What it does
@@ -26,7 +26,7 @@
 - **Updates itself:** signed updates install with one click, or automatically.
 
 <p align="center">
-  <img src="docs/screenshots/history.png" alt="Run history for a folder pair: runs per day, data copied and missed scheduled runs" width="820">
+  <img src="docs/screenshots/history-dark.png" alt="Run history for a folder pair: runs per day, data copied and missed scheduled runs" width="820">
 </p>
 
 ## The three modes
