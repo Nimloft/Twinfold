@@ -55,6 +55,51 @@ pub struct UpdateStatus {
     working: bool,
 }
 
+/// Shown once after Twinfold has been updated.
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub struct WhatsNew {
+    version: String,
+    notes: Option<String>,
+}
+
+fn whats_new_path(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<crate::AppState>().store.home.join("whats-new.json")
+}
+
+fn read_whats_new(app: &AppHandle) -> Option<WhatsNew> {
+    let text = std::fs::read_to_string(whats_new_path(app)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_whats_new(app: &AppHandle, w: &WhatsNew) {
+    if let Ok(text) = serde_json::to_string_pretty(w) {
+        let _ = std::fs::write(whats_new_path(app), text);
+    }
+}
+
+/// Run at startup: notices that this is a newer version than last time, keeps a
+/// "What's new" note for the window, and says so in a notification.
+pub fn note_version(app: &AppHandle) {
+    let current = app.package_info().version.to_string();
+    let store = &app.state::<crate::AppState>().store;
+    let mut settings = store.load_settings();
+    if settings.last_version == current {
+        return;
+    }
+    // Versions before 0.2.1 didn't record themselves: any folder pairs mean an update.
+    let updated = !settings.last_version.is_empty() || !store.load_pairs().unwrap_or_default().is_empty();
+    settings.last_version = current.clone();
+    let _ = store.save_settings(&settings);
+    if !updated {
+        return;
+    }
+    if read_whats_new(app).is_none_or(|w| w.version != current) {
+        write_whats_new(app, &WhatsNew { version: current.clone(), notes: None });
+    }
+    store.log_line(&format!("Twinfold update: now running {current}"));
+    crate::notify::show(&format!("Twinfold updated to {current}"), "Open Twinfold to see what's new.");
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DownloadProgress {
@@ -209,6 +254,8 @@ fn install_now(app: &AppHandle) -> Result<(), String> {
     let bytes = s.bytes.lock().unwrap().clone().ok_or("The update hasn't been downloaded yet.")?;
     let store = &app.state::<crate::AppState>().store;
     store.log_line(&format!("Twinfold update: installing {} (was {})", update.version, update.current_version));
+    // For the "What's new" card once the new version starts.
+    write_whats_new(app, &WhatsNew { version: update.version.clone(), notes: update.body.clone().filter(|b| !b.trim().is_empty()) });
     // On Windows this starts the installer and exits; it only returns on failure.
     update.install(bytes).map_err(|e| {
         let msg = format!("Couldn't install Twinfold {}: {e}", update.version);
@@ -289,6 +336,35 @@ fn announce(app: &AppHandle, mode: UpdateMode) {
 }
 
 // ---------- commands ----------
+
+/// The "What's new" note for this version, until it's dismissed.
+#[tauri::command]
+pub fn whats_new(app: AppHandle) -> Option<WhatsNew> {
+    read_whats_new(&app).filter(|w| w.version == app.package_info().version.to_string())
+}
+
+#[tauri::command]
+pub fn dismiss_whats_new(app: AppHandle) {
+    let _ = std::fs::remove_file(whats_new_path(&app));
+}
+
+/// Tray → Check for updates: says what it found in a notification, and opens the window
+/// (where the update card is) when there's something to install.
+pub fn check_from_tray(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let current = app.package_info().version.to_string();
+        match check(&app).await {
+            Err(e) => crate::notify::show("Couldn't check for updates", &e),
+            Ok(()) => match ups(&app).found.lock().unwrap().as_ref().map(|u| u.version.clone()) {
+                Some(v) => {
+                    crate::show_main(&app);
+                    crate::notify::show(&format!("Twinfold {v} is available"), "Choose Update now in the Twinfold window.");
+                }
+                None => crate::notify::show("Twinfold is up to date", &format!("You have the latest version, {current}.")),
+            },
+        }
+    });
+}
 
 #[tauri::command]
 pub fn update_status(app: AppHandle) -> UpdateStatus {

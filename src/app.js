@@ -861,6 +861,32 @@ api.listen('update-status', (ev) => setUpdateStatus(ev.payload));
 api.listen('update-progress', (ev) => { updateProgress = ev.payload; renderUpdateCard(); });
 api.invoke('update_status').then(setUpdateStatus).catch(() => {});
 
+// "What's new", once, after Twinfold has updated itself.
+const RELEASES = 'https://github.com/minimalhandle/Twinfold/releases';
+function renderWhatsNew(w) {
+  const card = $('#whatsNewCard');
+  if (!w) { card.hidden = true; return; }
+  card.hidden = false;
+  card.innerHTML = `<b>Updated to Twinfold ${esc(w.version)}</b>
+    ${w.notes ? `<details open><summary>What's new</summary><div class="notes">${esc(w.notes)}</div></details>`
+      : '<small>Your folder pairs and schedules are as you left them.</small>'}
+    <div class="update-actions">
+      <button class="btn" type="button" data-whatsnew="ok">OK</button>
+      <button class="link-btn" type="button" data-whatsnew="notes" data-version="${esc(w.version)}">Release notes</button>
+    </div>`;
+}
+$('#whatsNewCard').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-whatsnew]');
+  if (!btn) return;
+  if (btn.dataset.whatsnew === 'notes') {
+    api.invoke('open_folder', { path: `${RELEASES}/tag/v${btn.dataset.version}` }).catch((err) => toast(String(err)));
+    return;
+  }
+  api.invoke('dismiss_whats_new').catch(() => {});
+  renderWhatsNew(null);
+});
+api.invoke('whats_new').then(renderWhatsNew).catch(() => {});
+
 $('#testNotify').addEventListener('click', () => {
   api.invoke('test_notification').then(() => toast('Sent. If nothing appeared, check Windows Settings → System → Notifications.')).catch((e) => toast(String(e)));
 });

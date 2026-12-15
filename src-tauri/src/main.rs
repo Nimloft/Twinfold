@@ -165,10 +165,11 @@ fn check_health(app: &AppHandle) {
     let st = state(app);
     let health = all_health(&st.store);
     let bad: Vec<&Health> = health.iter().filter(|h| h.needs_attention()).collect();
+    let title = tray_title(app);
     let base = match bad.len() {
-        0 => "Twinfold".to_string(),
-        1 => format!("Twinfold — {} needs attention", bad[0].pair_name),
-        n => format!("Twinfold — {n} folder pairs need attention"),
+        0 => title,
+        1 => format!("{title} — {} needs attention", bad[0].pair_name),
+        n => format!("{title} — {n} folder pairs need attention"),
     };
     *st.tray_base.lock().unwrap() = base.clone();
     if !st.busy.load(Ordering::SeqCst) {
@@ -269,6 +270,11 @@ fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// "Twinfold 0.2.1": the tray tooltip when there's nothing else to say.
+fn tray_title(app: &AppHandle) -> String {
+    format!("Twinfold {}", app.package_info().version)
 }
 
 fn set_tray_tooltip(app: &AppHandle, text: &str) {
@@ -600,11 +606,15 @@ fn remove_stale_task_copy(store: &eng::Store) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Twinfold", true, None::<&str>)?;
     let run_all = MenuItem::with_id(app, "run_all", "Run all active pairs", true, None::<&str>)?;
+    let check = MenuItem::with_id(app, "check_updates", "Check for updates", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Twinfold", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &run_all, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let sep = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(app, &[&open, &run_all, &sep()?, &check, &sep()?, &quit])?;
+    let title = tray_title(app.handle());
+    *state(app.handle()).tray_base.lock().unwrap() = title.clone();
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("app icon"))
-        .tooltip("Twinfold")
+        .tooltip(&title)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -612,6 +622,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "run_all" => {
                 let _ = app.emit("tray-run-all", ());
             }
+            "check_updates" => updater::check_from_tray(app.clone()),
             "quit" => {
                 let app = app.clone();
                 std::thread::spawn(move || {
@@ -668,6 +679,7 @@ fn main() {
         })
         .setup(move |app| {
             build_tray(app)?;
+            updater::note_version(app.handle());
             if !start_hidden {
                 show_main(app.handle());
             }
@@ -714,7 +726,9 @@ fn main() {
             test_notification,
             updater::update_status,
             updater::check_for_update,
-            updater::install_update
+            updater::install_update,
+            updater::whats_new,
+            updater::dismiss_whats_new
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");

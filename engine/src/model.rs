@@ -199,6 +199,8 @@ pub struct AppSettings {
     pub notify_success: bool,
     /// What to do about new versions of Twinfold.
     pub updates: UpdateMode,
+    /// The version that last ran, to notice when Twinfold has been updated.
+    pub last_version: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -222,6 +224,7 @@ impl Default for AppSettings {
             notify_problems: true,
             notify_success: false,
             updates: UpdateMode::Ask,
+            last_version: String::new(),
         }
     }
 }
@@ -231,7 +234,7 @@ pub fn count(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

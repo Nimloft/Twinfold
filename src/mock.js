@@ -57,6 +57,7 @@
   };
   const updates = { current: '0.2.0', available: shot ? null : { version: '0.2.1', notes: '- Faster scanning of large folders\n- Fixes a crash when a drive is removed mid-sync', date: null },
     downloaded: false, cannot_install: null, last_checked: iso(3600e3), error: null, working: false };
+  let whatsNew = shot ? null : { version: '0.2.0', notes: '- Release from GitHub Actions end to end\n- Shorter README with logo and screenshots' };
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let cancelled = false;
@@ -79,6 +80,8 @@
     scheduler_info: () => ({ task_exe: 'C:\\Users\\you\\AppData\\Local\\Twinfold\\scheduled\\Twinfold.exe', from_build_folder: true }),
     test_notification: () => {},
     update_status: () => ({ ...updates }),
+    whats_new: () => whatsNew,
+    dismiss_whats_new: () => { whatsNew = null; },
     check_for_update: async () => { await wait(400); updates.last_checked = new Date().toISOString(); return { ...updates }; },
     install_update: async () => {
       updates.working = true;
