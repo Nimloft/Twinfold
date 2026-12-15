@@ -34,8 +34,8 @@ jobs:
       - name: Tests
         run: cargo test -p twinfold-engine -p twinfold-cli
 
-      - name: Lint
-        run: cargo clippy --workspace --all-targets
+      - name: Lint (warnings fail the build)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build the app
         run: cargo build -p twinfold-app
