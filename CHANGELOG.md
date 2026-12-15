@@ -4,6 +4,8 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 - **Import from SyncToy**: Settings → Import from SyncToy finds the folder pairs saved by Microsoft SyncToy 2.x and recreates them. You check each pair's name and action before importing.
 - **Copy files that are in use**, such as an open Outlook data file: Twinfold reads them from a Windows shadow copy of the drive. This needs administrator rights, so Windows asks first, and a run that hits open files offers **Copy files in use as administrator**.
@@ -78,7 +80,8 @@ First version: a modern replacement for Microsoft SyncToy.
 - Per-pair schedules through Windows Task Scheduler.
 - `twinfold-cli` for scripted runs.
 
-[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/minimalhandle/Twinfold/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/minimalhandle/Twinfold/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/minimalhandle/Twinfold/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/minimalhandle/Twinfold/releases/tag/v0.2.0
