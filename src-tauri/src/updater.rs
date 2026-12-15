@@ -343,6 +343,50 @@ pub fn whats_new(app: AppHandle) -> Option<WhatsNew> {
     read_whats_new(&app).filter(|w| w.version == app.package_info().version.to_string())
 }
 
+/// Where each release's latest.json lives; its "notes" are the release notes.
+const RELEASES: &str = "https://github.com/minimalhandle/Twinfold/releases/download";
+
+#[derive(Clone, Serialize)]
+pub struct ReleaseNotes {
+    version: String,
+    notes: Option<String>,
+}
+
+async fn fetch_notes(version: &str) -> Result<Option<String>, String> {
+    // The same TLS provider the updater plugin installs (it may not have run yet).
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    let url = format!("{RELEASES}/v{version}/latest.json");
+    let client = reqwest::Client::builder()
+        .user_agent(format!("Twinfold/{version}"))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(&url).send().await.map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("There are no release notes for Twinfold {version} ({}).", resp.status()));
+    }
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(json["notes"].as_str().map(str::to_string).filter(|n| !n.trim().is_empty()))
+}
+
+/// The release notes for a version (this one by default): saved ones if there are any,
+/// otherwise from that release on GitHub.
+#[tauri::command]
+pub async fn release_notes(app: AppHandle, version: Option<String>) -> Result<ReleaseNotes, String> {
+    let version = version.unwrap_or_else(|| app.package_info().version.to_string());
+    let saved = read_whats_new(&app).filter(|w| w.version == version).and_then(|w| w.notes);
+    let found = ups(&app).found.lock().unwrap().as_ref().filter(|u| u.version == version).and_then(|u| u.body.clone());
+    let notes = match saved.or(found).filter(|n| !n.trim().is_empty()) {
+        Some(n) => Some(n),
+        None => fetch_notes(&version).await?,
+    };
+    Ok(ReleaseNotes { version, notes })
+}
+
 #[tauri::command]
 pub fn dismiss_whats_new(app: AppHandle) {
     let _ = std::fs::remove_file(whats_new_path(&app));
@@ -380,4 +424,17 @@ pub async fn check_for_update(app: AppHandle) -> Result<UpdateStatus, String> {
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
     update_now(&app).await
+}
+
+#[cfg(test)]
+mod tests {
+    /// Needs the internet: `cargo test -p twinfold-app -- --ignored`.
+    #[test]
+    #[ignore]
+    fn fetches_published_release_notes() {
+        let notes = tauri::async_runtime::block_on(super::fetch_notes("0.2.1")).unwrap().unwrap();
+        assert!(notes.contains("Check for updates to the tray menu"), "{notes}");
+        let missing = tauri::async_runtime::block_on(super::fetch_notes("0.0.1"));
+        assert!(missing.is_err(), "{missing:?}");
+    }
 }

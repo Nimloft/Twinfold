@@ -349,7 +349,13 @@ tr.missed-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .update-card b { font-size: 13px; }
 .update-card small { color: var(--muted); font-size: 12px; line-height: 1.4; }
 .update-card summary { cursor: pointer; font-size: 12px; color: var(--muted); }
-.update-card .notes { white-space: pre-wrap; font-size: 12px; max-height: 140px; overflow: auto; margin-top: 4px; }
+.update-card .notes ul { margin: 0; padding-left: 16px; }
+.update-card .notes p { margin: 0; }
+.release-notes { font-size: 13px; line-height: 1.5; max-height: 55vh; overflow: auto; }
+.release-notes ul { margin: 4px 0 8px; padding-left: 18px; }
+.release-notes li + li { margin-top: 4px; }
+.release-notes p { margin: 0 0 8px; color: var(--muted); }
+.update-card .notes { white-space: normal; font-size: 12px; max-height: 140px; overflow: auto; margin-top: 4px; }
 .update-actions { display: flex; align-items: center; gap: 8px; }
 .update-actions .btn { height: 30px; padding: 0 12px; font-size: 13px; }
 .radio-list { display: flex; flex-direction: column; gap: 4px; }

@@ -798,7 +798,7 @@ function renderUpdateCard() {
   if (!a || updateDismissed === a.version) { card.hidden = true; return; }
   card.hidden = false;
   const pct = updateProgress?.total ? Math.round((updateProgress.downloaded / updateProgress.total) * 100) : null;
-  const notes = a.notes ? `<details><summary>What's new</summary><div class="notes">${esc(a.notes)}</div></details>` : '';
+  const notes = a.notes ? `<details><summary>What's new</summary><div class="notes">${notesHtml(a.notes)}</div></details>` : '';
   if (u.cannot_install) {
     card.innerHTML = `<b>Twinfold ${esc(a.version)} is available</b><small>${esc(u.cannot_install)}</small>${notes}`;
     return;
@@ -861,14 +861,43 @@ api.listen('update-status', (ev) => setUpdateStatus(ev.payload));
 api.listen('update-progress', (ev) => { updateProgress = ev.payload; renderUpdateCard(); });
 api.invoke('update_status').then(setUpdateStatus).catch(() => {});
 
+// Release notes are a "- change" line per change; shown as a list.
+function notesHtml(text) {
+  let html = '', list = false;
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const item = /^[-*•]\s+(.*)$/.exec(line);
+    if (item && !list) { html += '<ul>'; list = true; }
+    if (!item && list) { html += '</ul>'; list = false; }
+    html += item ? `<li>${esc(item[1])}</li>` : `<p>${esc(line.replace(/\*\*/g, ''))}</p>`;
+  }
+  return list ? html + '</ul>' : html;
+}
+
+// Release notes in a dialog: saved with the update, or fetched from that release.
+async function showReleaseNotes(version) {
+  const d = $('#notesDialog');
+  $('#notesTitle').textContent = version ? `What's new in Twinfold ${version}` : "What's new in Twinfold";
+  $('#notesBody').innerHTML = '<p>Loading…</p>';
+  if (!d.open) d.showModal();
+  try {
+    const r = await api.invoke('release_notes', { version: version || null });
+    $('#notesTitle').textContent = `What's new in Twinfold ${r.version}`;
+    $('#notesBody').innerHTML = r.notes ? notesHtml(r.notes) : '<p>This version has no release notes.</p>';
+  } catch (err) {
+    $('#notesBody').innerHTML = `<p>${esc(String(err))}</p>`;
+  }
+}
+$('#showNotes').addEventListener('click', () => showReleaseNotes(null));
+
 // "What's new", once, after Twinfold has updated itself.
-const RELEASES = 'https://github.com/minimalhandle/Twinfold/releases';
 function renderWhatsNew(w) {
   const card = $('#whatsNewCard');
   if (!w) { card.hidden = true; return; }
   card.hidden = false;
   card.innerHTML = `<b>Updated to Twinfold ${esc(w.version)}</b>
-    ${w.notes ? `<details open><summary>What's new</summary><div class="notes">${esc(w.notes)}</div></details>`
+    ${w.notes ? `<details open><summary>What's new</summary><div class="notes">${notesHtml(w.notes)}</div></details>`
       : '<small>Your folder pairs and schedules are as you left them.</small>'}
     <div class="update-actions">
       <button class="btn" type="button" data-whatsnew="ok">OK</button>
@@ -879,7 +908,7 @@ $('#whatsNewCard').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-whatsnew]');
   if (!btn) return;
   if (btn.dataset.whatsnew === 'notes') {
-    api.invoke('open_folder', { path: `${RELEASES}/tag/v${btn.dataset.version}` }).catch((err) => toast(String(err)));
+    showReleaseNotes(btn.dataset.version);
     return;
   }
   api.invoke('dismiss_whats_new').catch(() => {});

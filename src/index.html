@@ -210,7 +210,7 @@
           <label><input type="radio" name="updates" value="ask"> <span><b>Ask me</b><small>Checks every few hours and offers a one-click update.</small></span></label>
           <label><input type="radio" name="updates" value="off"> <span><b>Don't check</b><small>Only when you press Check now.</small></span></label>
         </div>
-        <p class="hint update-line"><span id="versionInfo"></span> <button class="link-btn" type="button" id="checkUpdates" style="padding:0">Check now</button></p>
+        <p class="hint update-line"><span id="versionInfo"></span> <button class="link-btn" type="button" id="checkUpdates" style="padding:0">Check now</button> · <button class="link-btn" type="button" id="showNotes" style="padding:0">What's new in this version</button></p>
         <p id="settingsError" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="sheet-foot">
@@ -229,6 +229,18 @@
       <footer class="sheet-foot">
         <button class="btn" value="no">Cancel</button>
         <button id="confirmYes" class="btn danger" value="yes">OK</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="notesDialog" class="sheet small">
+    <form method="dialog">
+      <div class="sheet-body">
+        <h2 id="notesTitle"></h2>
+        <div id="notesBody" class="release-notes"></div>
+      </div>
+      <footer class="sheet-foot">
+        <button class="btn primary" value="ok">Close</button>
       </footer>
     </form>
   </dialog>

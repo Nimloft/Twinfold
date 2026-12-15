@@ -4561,6 +4561,8 @@ name = "twinfold-app"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",

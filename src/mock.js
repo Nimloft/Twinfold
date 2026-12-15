@@ -57,7 +57,7 @@
   };
   const updates = { current: '0.2.0', available: shot ? null : { version: '0.2.1', notes: '- Faster scanning of large folders\n- Fixes a crash when a drive is removed mid-sync', date: null },
     downloaded: false, cannot_install: null, last_checked: iso(3600e3), error: null, working: false };
-  let whatsNew = shot ? null : { version: '0.2.0', notes: '- Release from GitHub Actions end to end\n- Shorter README with logo and screenshots' };
+  let whatsNew = shot ? null : { version: '0.2.0', notes: null };
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let cancelled = false;
@@ -82,6 +82,8 @@
     update_status: () => ({ ...updates }),
     whats_new: () => whatsNew,
     dismiss_whats_new: () => { whatsNew = null; },
+    release_notes: async ({ version }) => { await wait(400); return { version: version || updates.current,
+      notes: '- Release from GitHub Actions end to end\n- Shorter README with logo and screenshots\n- Show what\'s new after an update, and add Check for updates to the tray menu\n- CI fails on lint warnings' }; },
     check_for_update: async () => { await wait(400); updates.last_checked = new Date().toISOString(); return { ...updates }; },
     install_update: async () => {
       updates.working = true;

@@ -728,7 +728,8 @@ fn main() {
             updater::check_for_update,
             updater::install_update,
             updater::whats_new,
-            updater::dismiss_whats_new
+            updater::dismiss_whats_new,
+            updater::release_notes
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");
