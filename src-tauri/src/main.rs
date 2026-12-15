@@ -287,6 +287,8 @@ fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+    // Opening Twinfold is when an update should be waiting on screen.
+    updater::check_on_open(app);
 }
 
 /// "Twinfold 0.2.1": the tray tooltip when there's nothing else to say.

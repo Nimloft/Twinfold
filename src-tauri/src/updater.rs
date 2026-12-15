@@ -6,7 +6,8 @@
 //! for) is never installed.
 //!
 //! Settings → Updates picks the behaviour:
-//! - Ask (default): check every few hours and offer a one-click update.
+//! - Ask (default): check at startup, whenever the window is opened (at most every
+//!   half hour) and every few hours, and offer a one-click update.
 //! - Automatic: also download in the background and install when Twinfold isn't in use
 //!   (window hidden, nothing syncing), or when quitting from the tray.
 //! - Off: only when you press "Check for updates".
@@ -18,7 +19,7 @@
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use twinfold_engine::UpdateMode;
@@ -31,6 +32,8 @@ pub struct UpdateState {
     bytes: Mutex<Option<Vec<u8>>>,
     busy: AtomicBool,
     last_checked: Mutex<Option<String>>,
+    /// When a check last succeeded; a failed one is retried soon instead of hours later.
+    last_success: Mutex<Option<Instant>>,
     last_error: Mutex<Option<String>>,
     /// Versions already announced with a notification.
     announced: Mutex<Option<String>>,
@@ -175,6 +178,7 @@ pub async fn check(app: &AppHandle) -> Result<(), String> {
                 *s.bytes.lock().unwrap() = None;
             }
             *slot = found;
+            *s.last_success.lock().unwrap() = Some(Instant::now());
             *s.last_error.lock().unwrap() = None;
             Ok(())
         }
@@ -287,19 +291,35 @@ fn window_visible(app: &AppHandle) -> bool {
     app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false)
 }
 
-/// Checks every few hours while Twinfold runs; in automatic mode, downloads and
-/// installs at a quiet moment.
+/// Whether the last successful check is older than `age` (or there hasn't been one).
+fn due(app: &AppHandle, age: Duration) -> bool {
+    ups(app).last_success.lock().unwrap().is_none_or(|t| t.elapsed() >= age)
+}
+
+/// Run whenever the window is shown: checks right away, unless updates are off or a
+/// check succeeded in the last half hour, so the update card is there when you look.
+pub fn check_on_open(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mode = app.state::<crate::AppState>().store.load_settings().updates;
+        if mode != UpdateMode::Off && due(&app, Duration::from_secs(30 * 60)) {
+            let _ = check(&app).await;
+        }
+    });
+}
+
+/// Checks every few hours while Twinfold runs (and every few minutes until a check
+/// succeeds, e.g. when Windows starts Twinfold before the network is up); in automatic
+/// mode, downloads and installs at a quiet moment.
 pub fn start_background(app: AppHandle) {
     use tauri::async_runtime::block_on;
     std::thread::spawn(move || {
         const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
-        const TICK: Duration = Duration::from_secs(10 * 60);
-        std::thread::sleep(Duration::from_secs(15));
-        let mut since_check = CHECK_EVERY;
+        const TICK: Duration = Duration::from_secs(5 * 60);
+        std::thread::sleep(Duration::from_secs(5));
         loop {
             let mode = app.state::<crate::AppState>().store.load_settings().updates;
-            if mode != UpdateMode::Off && since_check >= CHECK_EVERY {
-                since_check = Duration::ZERO;
+            if mode != UpdateMode::Off && due(&app, CHECK_EVERY) {
                 let _ = block_on(check(&app));
                 announce(&app, mode);
             }
@@ -311,7 +331,6 @@ pub fn start_background(app: AppHandle) {
                 }
             }
             std::thread::sleep(TICK);
-            since_check += TICK;
         }
     });
 }
