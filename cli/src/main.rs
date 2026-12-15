@@ -4,8 +4,10 @@
 //!   twinfold-cli preview <pair>
 //!   twinfold-cli run <pair> [<pair>...]
 //!   twinfold-cli run --all
+//!   twinfold-cli run <pair> --allow-mass-delete
 //!
-//! Uses the same folder pairs as the app. Exit code 0 = all good, 1 = something failed.
+//! Uses the same folder pairs as the app. Exit code 0 = all good, 1 = something failed,
+//! 3 = `list` found pairs whose scheduled runs are overdue.
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -14,12 +16,15 @@ use twinfold_engine::{self as eng, human_bytes, Action, Side};
 const USAGE: &str = "\
 Twinfold command line
 
-  twinfold-cli list                     Show folder pairs
+  twinfold-cli list                     Show folder pairs, and any that missed scheduled runs
   twinfold-cli preview <pair>           Show what a run would do (changes nothing)
   twinfold-cli run <pair> [<pair>...]   Sync the named pairs
   twinfold-cli run --all                Sync every active pair
 
+  --allow-mass-delete                   Run even if it deletes more than the pair's limit
+
 <pair> is a folder pair's name (use quotes if it has spaces).
+Exit codes: 0 all good, 1 something failed, 3 (list) a scheduled pair is overdue.
 Results are also written to %APPDATA%\\Twinfold\\logs\\twinfold.log.";
 
 fn arrow(target: Side) -> &'static str {
@@ -29,25 +34,48 @@ fn arrow(target: Side) -> &'static str {
     }
 }
 
-fn list(store: &eng::Store) -> Result<bool, String> {
+enum Outcome {
+    Ok,
+    Failed,
+    Overdue,
+}
+
+fn list(store: &eng::Store) -> Result<Outcome, String> {
     let pairs = store.load_pairs()?;
     if pairs.is_empty() {
         println!("No folder pairs yet. Create one in the Twinfold app.");
     }
+    let now = eng::now_local();
+    let mut any_overdue = false;
     for p in pairs {
         println!("{}{}  [{}]", p.name, if p.active { "" } else { "  (inactive)" }, p.mode.label());
         println!("    {}\n    {}", p.left, p.right);
-        if let Some(r) = p.last_run {
+        if p.schedule.enabled {
+            println!("    schedule: {}", p.schedule.describe());
+        }
+        if let Some(r) = &p.last_run {
             println!("    last run {}: {}", r.at, r.summary);
         }
+        if let Some(o) = eng::overdue(&p, now) {
+            any_overdue = true;
+            println!(
+                "    OVERDUE: {} scheduled run{} missed, the first at {}",
+                o.missed,
+                if o.missed == 1 { "" } else { "s" },
+                o.first_missed
+            );
+        }
     }
-    Ok(true)
+    Ok(if any_overdue { Outcome::Overdue } else { Outcome::Ok })
 }
 
-fn preview(store: &eng::Store, name: &str) -> Result<bool, String> {
+fn preview(store: &eng::Store, name: &str) -> Result<Outcome, String> {
     let pair = store.find_pair(name)?;
     let plan = eng::preview(&pair, store)?;
     println!("{} [{}]: {} steps", pair.name, pair.mode.label(), plan.ops.len());
+    if let Some(alert) = &plan.delete_alert {
+        println!("  WARNING: {alert} `run` will stop unless you add --allow-mass-delete.");
+    }
     for op in &plan.ops {
         let what = match op.action {
             Action::Copy => format!("copy    {}  {}  ({})", arrow(op.target), op.rel, human_bytes(op.size)),
@@ -72,11 +100,13 @@ fn preview(store: &eng::Store, name: &str) -> Result<bool, String> {
     for w in &plan.warnings {
         println!("  warning: {w}");
     }
-    Ok(true)
+    Ok(Outcome::Ok)
 }
 
-fn run(store: &eng::Store, names: &[String]) -> Result<bool, String> {
-    let pairs = if names.iter().any(|n| n == "--all") {
+fn run(store: &eng::Store, args: &[String]) -> Result<Outcome, String> {
+    let allow = args.iter().any(|a| a == "--allow-mass-delete");
+    let names: Vec<&String> = args.iter().filter(|a| *a != "--allow-mass-delete").collect();
+    let pairs = if names.iter().any(|n| *n == "--all") {
         store.load_pairs()?.into_iter().filter(|p| p.active).collect::<Vec<_>>()
     } else if names.is_empty() {
         return Err("Name a folder pair to run, or use --all.".into());
@@ -87,8 +117,8 @@ fn run(store: &eng::Store, names: &[String]) -> Result<bool, String> {
     let mut all_ok = true;
     for pair in pairs {
         println!("{} [{}]", pair.name, pair.mode.label());
-        let report = eng::sync_now(&pair, store, &mut |_| {}, &cancel);
-        let _ = store.record_run(&report);
+        let report = eng::sync_now_with(&pair, store, &mut |_| {}, &cancel, allow);
+        let _ = store.record_run(&report, "cli");
         println!("  {} in {:.1}s", report.summary(), report.duration_ms as f64 / 1000.0);
         for e in &report.errors {
             println!("  FAILED {:?} on {}: {} — {}", e.action, e.target, e.rel, e.message);
@@ -98,7 +128,7 @@ fn run(store: &eng::Store, names: &[String]) -> Result<bool, String> {
         }
         all_ok &= report.ok();
     }
-    Ok(all_ok)
+    Ok(if all_ok { Outcome::Ok } else { Outcome::Failed })
 }
 
 fn main() -> ExitCode {
@@ -114,8 +144,9 @@ fn main() -> ExitCode {
         }
     };
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(Outcome::Ok) => ExitCode::SUCCESS,
+        Ok(Outcome::Failed) => ExitCode::from(1),
+        Ok(Outcome::Overdue) => ExitCode::from(3),
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)

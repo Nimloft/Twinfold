@@ -7,6 +7,7 @@
 //!   Twinfold.exe --run <id>   sync one pair with no window and exit (used by scheduled tasks)
 //!   Twinfold.exe --run-all    sync every active pair with no window and exit
 
+mod notify;
 mod schedule;
 
 use serde::Serialize;
@@ -27,6 +28,10 @@ struct AppState {
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     close_to_tray: AtomicBool,
+    /// Tray tooltip when nothing is syncing ("Twinfold", or a pair needing attention).
+    tray_base: Mutex<String>,
+    /// Problems already notified about, so each one pops up once.
+    notified: Mutex<HashSet<String>>,
 }
 
 fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
@@ -35,6 +40,226 @@ fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
 
 fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Twinfold.exe"))
+}
+
+/// True when running straight out of a Cargo build folder (target\debug or target\release),
+/// which `cargo clean` or a failed rebuild can delete at any time.
+fn is_build_output(exe: &std::path::Path) -> bool {
+    let parts: Vec<String> = exe.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    parts.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release"))
+}
+
+/// The exe scheduled tasks should run. An installed Twinfold runs itself. A copy running
+/// from a build folder copies itself somewhere stable first, so cleaning or rebuilding
+/// the project can't silently break the schedules.
+fn task_exe() -> PathBuf {
+    let exe = exe_path();
+    if !is_build_output(&exe) {
+        return exe;
+    }
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return exe };
+    let dir = PathBuf::from(base).join("Twinfold").join("scheduled");
+    let target = dir.join("Twinfold.exe");
+    let same = |a: &std::path::Path, b: &std::path::Path| match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.len() == y.len() && x.modified().ok() == y.modified().ok(),
+        _ => false,
+    };
+    if !same(&exe, &target) {
+        let tmp = dir.join("Twinfold.exe.new");
+        let copied = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::copy(&exe, &tmp))
+            .and_then(|_| {
+                let t = std::fs::metadata(&exe)?.modified()?;
+                std::fs::File::options().write(true).open(&tmp)?.set_modified(t)?;
+                std::fs::rename(&tmp, &target)
+            });
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            // In use by a running scheduled sync: the existing copy still works.
+            if !target.exists() {
+                return exe;
+            }
+        }
+    }
+    target
+}
+
+// ---------- schedule health ----------
+
+#[derive(Clone, Serialize)]
+struct Health {
+    pair_id: String,
+    pair_name: String,
+    /// Scheduled runs that should have happened but weren't recorded.
+    overdue: Option<eng::Overdue>,
+    /// Something wrong with the pair's task, in plain English.
+    problem: Option<String>,
+    /// "Repair schedule" (re-creating the task) should fix it.
+    repairable: bool,
+}
+
+impl Health {
+    fn needs_attention(&self) -> bool {
+        self.overdue.is_some() || self.problem.is_some()
+    }
+}
+
+fn pair_health(store: &eng::Store, pair: &eng::FolderPair) -> Health {
+    let mut h = Health {
+        pair_id: pair.id.clone(),
+        pair_name: pair.name.clone(),
+        overdue: eng::overdue(pair, eng::now_local()),
+        problem: None,
+        repairable: false,
+    };
+    if !pair.schedule.enabled {
+        return h;
+    }
+    // A long run in progress hasn't recorded its start yet; it isn't late.
+    if h.overdue.is_some() && store.lock_pair(&pair.id).is_err() {
+        h.overdue = None;
+    }
+    match schedule::query(pair) {
+        None => {
+            h.problem = Some("The scheduled task for this pair is missing from Task Scheduler, so it can't run on schedule.".into());
+            h.repairable = true;
+        }
+        Some(task) => {
+            if let Some(cmd) = task.command.as_ref().filter(|c| !c.exists()) {
+                h.problem = Some(format!(
+                    "The scheduled task starts {}, which doesn't exist any more, so Windows can't run it.",
+                    cmd.display()
+                ));
+                h.repairable = true;
+            } else if !task.enabled {
+                h.problem = Some("The scheduled task is turned off in Task Scheduler.".into());
+                h.repairable = true;
+            } else if let Some(msg) = task.last_result.and_then(schedule::describe_result) {
+                h.problem = Some(msg);
+                h.repairable = task.last_result == Some(2);
+            } else if h.overdue.is_some() {
+                let mut why = vec!["off or asleep"];
+                if pair.schedule.only_on_ac {
+                    why.push("on battery");
+                }
+                if pair.schedule.needs_network {
+                    why.push("offline");
+                }
+                h.problem = Some(format!(
+                    "Windows didn't start the scheduled runs. The PC may have been {} at the scheduled times.",
+                    why.join(", or ")
+                ));
+            }
+        }
+    }
+    h
+}
+
+fn all_health(store: &eng::Store) -> Vec<Health> {
+    store.load_pairs().unwrap_or_default().iter().map(|p| pair_health(store, p)).collect()
+}
+
+/// Updates the tray tooltip and notifies about new problems. Runs in the background.
+fn check_health(app: &AppHandle) {
+    let st = state(app);
+    let health = all_health(&st.store);
+    let bad: Vec<&Health> = health.iter().filter(|h| h.needs_attention()).collect();
+    let base = match bad.len() {
+        0 => "Twinfold".to_string(),
+        1 => format!("Twinfold — {} needs attention", bad[0].pair_name),
+        n => format!("Twinfold — {n} folder pairs need attention"),
+    };
+    *st.tray_base.lock().unwrap() = base.clone();
+    if !st.busy.load(Ordering::SeqCst) {
+        set_tray_tooltip(app, &base);
+    }
+    if st.store.load_settings().notify_problems {
+        let mut seen = st.notified.lock().unwrap();
+        for h in bad {
+            let key = format!(
+                "{}|{}|{}",
+                h.pair_id,
+                h.overdue.as_ref().map(|o| o.first_missed.as_str()).unwrap_or_default(),
+                h.problem.as_deref().unwrap_or_default()
+            );
+            if seen.insert(key) {
+                let title = match &h.overdue {
+                    Some(o) => format!(
+                        "{} missed {} scheduled run{}",
+                        h.pair_name,
+                        o.missed,
+                        if o.missed == 1 { "" } else { "s" }
+                    ),
+                    None => format!("{}: schedule problem", h.pair_name),
+                };
+                notify::show(&title, h.problem.as_deref().unwrap_or("Open Twinfold to run it now."));
+            }
+        }
+    }
+    let _ = app.emit("health", &health);
+}
+
+#[tauri::command]
+async fn get_health(app: AppHandle) -> Result<Vec<Health>, String> {
+    let store = state(&app).store.clone();
+    tauri::async_runtime::spawn_blocking(move || all_health(&store)).await.map_err(|e| e.to_string())
+}
+
+/// Re-creates a pair's task, pointing it at a stable copy of Twinfold.
+#[tauri::command]
+fn repair_schedule(app: AppHandle, id: String) -> Result<String, String> {
+    let st = state(&app);
+    let pair = st.store.find_pair(&id)?;
+    if !pair.schedule.enabled {
+        return Err("This pair isn't scheduled.".into());
+    }
+    let exe = task_exe();
+    schedule::register(&pair, &exe)?;
+    let mut settings = st.store.load_settings();
+    settings.task_exe = exe.to_string_lossy().into_owned();
+    st.store.save_settings(&settings)?;
+    st.notified.lock().unwrap().retain(|k| !k.starts_with(&format!("{id}|")));
+    Ok(exe.to_string_lossy().into_owned())
+}
+
+#[derive(Serialize)]
+struct History {
+    entries: Vec<eng::HistoryEntry>,
+    /// Scheduled times with no run, within the span of the history.
+    missed: Vec<String>,
+}
+
+#[tauri::command]
+async fn get_history(app: AppHandle, id: String) -> Result<History, String> {
+    let store = state(&app).store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pair = store.find_pair(&id)?;
+        let mut entries = store.load_history(&pair);
+        let missed = eng::missed_runs(&pair, &entries, eng::now_local());
+        let keep = entries.len().saturating_sub(365);
+        entries.drain(..keep);
+        Ok(History { entries, missed })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct SchedulerInfo {
+    /// The program scheduled tasks run.
+    task_exe: String,
+    /// This copy runs from a build folder, so tasks use a copy of it.
+    from_build_folder: bool,
+}
+
+#[tauri::command]
+fn scheduler_info() -> SchedulerInfo {
+    SchedulerInfo { task_exe: task_exe().to_string_lossy().into_owned(), from_build_folder: is_build_output(&exe_path()) }
+}
+
+#[tauri::command]
+fn test_notification() {
+    notify::show("Twinfold notifications are on", "You'll hear from Twinfold here when a scheduled sync has a problem.");
 }
 
 fn show_main(app: &AppHandle) {
@@ -90,12 +315,13 @@ fn save_pair(app: AppHandle, pair: eng::FolderPair) -> Result<Saved, String> {
             schedule::remove(&schedule::task_name(old));
         }
     }
-    let warning = schedule::apply(&saved, &exe_path())
+    let exe = task_exe();
+    let warning = schedule::apply(&saved, &exe)
         .err()
         .map(|e| format!("Saved, but the schedule couldn't be set up: {e}"));
     if saved.schedule.enabled && warning.is_none() {
         let mut settings = st.store.load_settings();
-        settings.task_exe = exe_path().to_string_lossy().into_owned();
+        settings.task_exe = exe.to_string_lossy().into_owned();
         let _ = st.store.save_settings(&settings);
     }
     Ok(Saved { pair: saved, warning })
@@ -137,6 +363,8 @@ fn save_settings(app: AppHandle, settings: eng::AppSettings) -> Result<eng::AppS
     let mut next = st.store.load_settings();
     next.close_to_tray = settings.close_to_tray;
     next.start_with_windows = settings.start_with_windows;
+    next.notify_problems = settings.notify_problems;
+    next.notify_success = settings.notify_success;
     set_start_with_windows(next.start_with_windows)?;
     st.store.save_settings(&next)?;
     st.close_to_tray.store(next.close_to_tray, Ordering::SeqCst);
@@ -244,17 +472,23 @@ async fn run(
             };
             let _ = emitter.emit("progress", event("scanning", None));
             set_tray_tooltip(&emitter, &format!("Twinfold — syncing {}", pair.name));
+            // A previewed plan was seen (and any mass-delete warning confirmed) in the
+            // window. One made here wasn't, so it gets the same check as a scheduled run.
             let plan = match stored.get(id) {
-                Some(p) => p.clone(),
-                None => match eng::preview(&pair, &store) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let r = eng::RunReport::failed(&pair.id, &pair.name, e);
-                        let _ = store.record_run(&r);
-                        reports.push(r);
-                        continue;
-                    }
-                },
+                Some(p) => Ok(p.clone()),
+                None => eng::preview(&pair, &store).and_then(|p| match &p.delete_alert {
+                    Some(alert) => Err(eng::mass_delete_stop(alert)),
+                    None => Ok(p),
+                }),
+            };
+            let plan = match plan {
+                Ok(p) => p,
+                Err(e) => {
+                    let r = eng::RunReport::failed(&pair.id, &pair.name, e);
+                    let _ = store.record_run(&r, "app");
+                    reports.push(r);
+                    continue;
+                }
             };
             let skip: HashSet<usize> = excluded.get(id).map(|v| v.iter().copied().collect()).unwrap_or_default();
             let mut last = Instant::now() - Duration::from_secs(1);
@@ -271,7 +505,7 @@ async fn run(
                 },
                 &cancel,
             );
-            let _ = store.record_run(&report);
+            let _ = store.record_run(&report, "app");
             reports.push(report);
         }
         reports
@@ -279,7 +513,8 @@ async fn run(
     .await
     .map_err(|e| e.to_string());
     busy.store(false, Ordering::SeqCst);
-    set_tray_tooltip(&app, "Twinfold");
+    let health_app = app.clone();
+    std::thread::spawn(move || check_health(&health_app));
     result
 }
 
@@ -295,10 +530,16 @@ fn run_headless(target: Option<&str>) -> i32 {
         None => store.load_pairs().unwrap_or_default().into_iter().filter(|p| p.active).collect(),
     };
     let cancel = AtomicBool::new(false);
+    let settings = store.load_settings();
     let mut ok = true;
     for pair in pairs {
         let report = eng::sync_now(&pair, &store, &mut |_| {}, &cancel);
-        let _ = store.record_run(&report);
+        let _ = store.record_run(&report, "schedule");
+        if !report.ok() && settings.notify_problems {
+            notify::show(&format!("{} didn't sync", pair.name), &report.summary());
+        } else if report.ok() && settings.notify_success {
+            notify::show(&format!("{} synced", pair.name), &report.summary());
+        }
         ok &= report.ok();
     }
     if ok {
@@ -311,7 +552,7 @@ fn run_headless(target: Option<&str>) -> i32 {
 /// If Twinfold.exe has moved since the tasks were made (e.g. installed elsewhere),
 /// point them at the new location.
 fn refresh_tasks(store: &eng::Store) {
-    let exe = exe_path();
+    let exe = task_exe();
     let mut settings = store.load_settings();
     if settings.task_exe == exe.to_string_lossy() {
         return;
@@ -391,13 +632,25 @@ fn main() {
             cancel: Arc::new(AtomicBool::new(false)),
             busy: Arc::new(AtomicBool::new(false)),
             close_to_tray: AtomicBool::new(settings.close_to_tray),
+            tray_base: Mutex::new("Twinfold".into()),
+            notified: Mutex::new(HashSet::new()),
         })
         .setup(move |app| {
             build_tray(app)?;
             if !start_hidden {
                 show_main(app.handle());
             }
-            std::thread::spawn(move || refresh_tasks(&store));
+            // Re-point tasks if Twinfold moved, then keep an eye on schedules for as long
+            // as the app (or its tray icon) is running.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                refresh_tasks(&store);
+                std::thread::sleep(Duration::from_secs(20));
+                loop {
+                    check_health(&handle);
+                    std::thread::sleep(Duration::from_secs(15 * 60));
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -420,7 +673,12 @@ fn main() {
             open_log,
             cancel,
             preview,
-            run
+            run,
+            get_health,
+            repair_schedule,
+            get_history,
+            scheduler_info,
+            test_notification
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");

@@ -118,7 +118,9 @@
               <label><input type="checkbox" name="sched_day" value="0"><span>Sun</span></label>
             </div>
             <label class="toggle" data-for="daily weekly hourly"><input type="checkbox" name="sched_wake"> Wake the PC from sleep to run</label>
-            <p class="hint">Runs through Windows Task Scheduler, so it works even when Twinfold is closed. If the PC is off at that time, it runs as soon as it's back on.</p>
+            <label class="toggle"><input type="checkbox" name="sched_ac"> Only when plugged in (not on battery)</label>
+            <label class="toggle"><input type="checkbox" name="sched_net"> Only when connected to a network (for network drives and NAS folders)</label>
+            <p class="hint">Runs through Windows Task Scheduler, so it works even when Twinfold is closed. If the PC is off at that time, it runs as soon as it's back on. Twinfold warns you if scheduled runs stop happening.</p>
           </div>
         </details>
         <details class="advanced">
@@ -133,7 +135,12 @@
               <textarea name="exclude" rows="3" placeholder="e.g.&#10;*.tmp&#10;node_modules" spellcheck="false"></textarea>
             </label>
           </div>
-          <p class="hint">A pattern without a slash matches a file or folder name anywhere. With a slash, it matches the path from the folder's top, e.g. <code>Raw/**/*.cr3</code>.</p>
+          <div class="presets">
+            <span>Add to Exclude:</span>
+            <button class="chip" type="button" data-preset="build" title="node_modules, target, dist, obj, __pycache__, .venv and similar">Build &amp; dependency folders</button>
+            <button class="chip" type="button" data-preset="junk" title="*.tmp, ~$*, Thumbs.db, desktop.ini, .DS_Store">Temporary &amp; system files</button>
+          </div>
+          <p class="hint">A pattern without a slash matches a file or folder name anywhere. With a slash, it matches the path from the folder's top, e.g. <code>Raw/**/*.cr3</code>. Excluded files already on the other side are left alone.</p>
           <div class="checks">
             <label><input type="checkbox" name="skip_hidden"> Skip hidden files</label>
             <label><input type="checkbox" name="skip_system"> Skip system files</label>
@@ -142,6 +149,21 @@
             <label><input type="checkbox" name="use_recycle_bin"> Move deleted files to the Recycle Bin</label>
             <label><input type="checkbox" name="active"> Include in “Run all active pairs”</label>
           </div>
+          <h3 class="opt-head">Keep old versions</h3>
+          <label class="toggle"><input type="checkbox" name="archive"> Move deleted and replaced files into a <code>_Twinfold_Archive</code> folder instead</label>
+          <div class="inline-field" data-archive>
+            <span>Remove archived versions after</span>
+            <input type="number" name="archive_keep_days" min="0" max="3650" step="1">
+            <span>days (0 keeps them forever)</span>
+          </div>
+          <p class="hint">The archive sits at the top of the folder being changed, with one dated folder per run. Unlike the Recycle Bin, it works on USB and network drives.</p>
+          <h3 class="opt-head">Safety</h3>
+          <div class="inline-field">
+            <span>Ask before a run deletes more than</span>
+            <input type="number" name="max_delete_percent" min="0" max="100" step="1">
+            <span>% of a folder's files (0 turns this off)</span>
+          </div>
+          <p class="hint">The preview warns you and asks first. Scheduled and command-line runs stop instead. Fewer than 50 deleted files never counts.</p>
         </details>
         <p id="pairError" class="form-error" role="alert" hidden></p>
       </div>
@@ -169,7 +191,17 @@
           <input type="checkbox" name="start_with_windows">
           <span><b>Start with Windows</b><small>Opens Twinfold in the notification area when you sign in.</small></span>
         </label>
-        <p class="hint">Scheduled pairs don't need either of these: Windows Task Scheduler starts them even when Twinfold is closed.</p>
+        <p class="hint">Scheduled pairs don't need either of these: Windows Task Scheduler starts them even when Twinfold is closed. Keeping Twinfold in the notification area does let it check every 15 minutes that scheduled runs are actually happening.</p>
+        <label class="setting">
+          <input type="checkbox" name="notify_problems">
+          <span><b>Notify me about problems</b><small>A Windows notification when a scheduled run fails, stops before a large delete, or misses its time.</small></span>
+        </label>
+        <label class="setting">
+          <input type="checkbox" name="notify_success">
+          <span><b>Notify me after every scheduled run</b><small>Also when it worked.</small></span>
+        </label>
+        <p class="hint"><button class="link-btn" type="button" id="testNotify" style="padding:0">Send a test notification</button></p>
+        <p class="hint" id="schedulerInfo"></p>
         <p id="settingsError" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="sheet-foot">

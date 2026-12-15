@@ -299,5 +299,6 @@ pub fn plan(pair: &FolderPair, left: &Tree, right: &Tree, snap: &Snapshot) -> Pl
         ops: p.ops,
         skipped: p.skipped,
         warnings,
+        delete_alert: None,
     }
 }

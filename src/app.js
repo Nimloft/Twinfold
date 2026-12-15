@@ -14,7 +14,13 @@ const S = {
   running: null,        // { ids, progress }
   runAllReports: null,
   menuOpen: false,
+  health: {},           // pair id -> { overdue, problem, repairable }
 };
+
+// Folders that can be rebuilt or re-downloaded, so backups usually skip them.
+const BUILD_DIRS = ['node_modules', 'target', 'dist', 'obj', '__pycache__', '.venv', 'venv', '.gradle', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache'];
+const JUNK_FILES = ['*.tmp', '~$*', 'Thumbs.db', 'desktop.ini', '.DS_Store'];
+const needsAttention = (h) => !!(h && (h.overdue || h.problem));
 const PAGE = 400;
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -40,7 +46,7 @@ function describeSchedule(s) {
 const CLOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/></svg>';
 
 function view(id) {
-  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, report: null, error: null, previewing: false };
+  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, report: null, error: null, previewing: false, tab: 'sync', history: null };
   return S.views[id];
 }
 const current = () => S.pairs.find((p) => p.id === S.selected);
@@ -91,6 +97,32 @@ async function loadPairs() {
   }
   if (S.selected !== 'runall' && !S.pairs.some((p) => p.id === S.selected)) S.selected = S.pairs[0]?.id ?? null;
   render();
+  loadHealth();
+  const p = current();
+  if (p && view(p.id).tab === 'history') loadHistory(p.id);
+}
+
+// Asks Task Scheduler about each schedule; slower than the pairs, so it fills in after.
+async function loadHealth() {
+  try {
+    setHealth(await api.invoke('get_health'));
+  } catch (e) { /* keep what we had */ }
+}
+
+function setHealth(list) {
+  const next = Object.fromEntries(list.map((h) => [h.pair_id, h]));
+  if (JSON.stringify(next) === JSON.stringify(S.health)) return;
+  S.health = next;
+  if (S.running) renderSidebar(); else render();
+}
+
+async function loadHistory(id) {
+  try {
+    view(id).history = await api.invoke('get_history', { id });
+  } catch (e) {
+    view(id).history = { entries: [], missed: [], error: String(e) };
+  }
+  if (S.selected === id && !S.running) render();
 }
 
 // ---------- sidebar ----------
@@ -99,8 +131,13 @@ function renderSidebar() {
   list.innerHTML = S.pairs.map((p) => {
     const busy = S.running && S.running.progress?.pairId === p.id;
     const lr = p.last_run;
-    const dot = busy ? 'busy' : lr ? (lr.ok ? 'ok' : 'bad') : '';
-    const meta = busy ? 'Running…' : lr ? `${ago(lr.at)} · ${lr.summary}` : 'Never run';
+    const h = S.health[p.id];
+    const late = h?.overdue;
+    const dot = busy ? 'busy' : needsAttention(h) ? 'warn' : lr ? (lr.ok ? 'ok' : 'bad') : '';
+    const meta = busy ? 'Running…'
+      : late ? `Missed ${late.missed} scheduled run${late.missed === 1 ? '' : 's'}`
+      : h?.problem ? 'Schedule problem'
+      : lr ? `${ago(lr.at)} · ${lr.summary}` : 'Never run';
     return `<button class="pair-item ${p.id === S.selected ? 'selected' : ''} ${p.active ? '' : 'inactive'}" data-id="${esc(p.id)}" title="${esc(p.left)}  ${MODE[p.mode].glyph}  ${esc(p.right)}">
       <span class="glyph ${p.mode}">${MODE[p.mode].glyph}</span>
       <span style="min-width:0"><div class="name">${esc(p.name)}</div><div class="meta">${esc(meta)}</div></span>
@@ -145,6 +182,10 @@ function renderPair(p) {
       <div class="sub">${m.label}${p.schedule?.enabled ? ` · <span class="sched-badge">${CLOCK}${esc(describeSchedule(p.schedule))}</span>` : ''}${p.active ? '' : ' · not in Run all'}${lr ? ` · last run ${esc(ago(lr.at))}: ${esc(lr.summary)}` : ' · never run'}</div>
     </div>
     <div class="head-actions">
+      <div class="seg" role="tablist" aria-label="View">
+        <button role="tab" data-act="tab-sync" aria-selected="${v.tab === 'sync'}">Sync</button>
+        <button role="tab" data-act="tab-history" aria-selected="${v.tab === 'history'}">History</button>
+      </div>
       <button class="btn" data-act="edit" ${busy ? 'disabled' : ''}>Edit</button>
       <button class="icon-btn" data-act="menu" aria-label="More actions" aria-expanded="${S.menuOpen}">
         <svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/></svg>
@@ -157,6 +198,34 @@ function renderPair(p) {
     </div>
   </header>
 
+  ${renderHealth(p, busy)}
+  ${v.tab === 'history' ? renderHistory(p, v) : renderSyncTab(p, v, m, busy, busyHere, counts)}`;
+}
+
+function renderHealth(p, busy) {
+  const h = S.health[p.id];
+  if (!needsAttention(h)) return '';
+  const o = h.overdue;
+  const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const title = o
+    ? `Missed ${o.missed} scheduled run${o.missed === 1 ? '' : 's'}${o.missed > 1 ? `, since ${esc(when(o.first_missed))}` : ` (${esc(when(o.first_missed))})`}`
+    : 'This pair\'s schedule has a problem';
+  return `<div class="banner error health" role="alert">
+    <svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg>
+    <div class="grow">
+      <b>${title}</b>
+      ${h.problem ? `<div>${esc(h.problem)}</div>` : ''}
+      <div class="banner-actions">
+        ${h.repairable ? `<button class="btn primary" data-act="repair" ${busy ? 'disabled' : ''}>Repair schedule</button>` : ''}
+        <button class="btn ${h.repairable ? '' : 'primary'}" data-act="run" ${busy ? 'disabled' : ''}>Run now</button>
+        <button class="btn" data-act="tab-history">See history</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderSyncTab(p, v, m, busy, busyHere, counts) {
+  return `
   <section class="route">
     <div class="folder-card">
       <div class="label">Left <button class="link-btn" data-act="open" data-path="${esc(p.left)}">Open</button></div>
@@ -185,6 +254,93 @@ function renderPair(p) {
   </div>
 
   ${busyHere ? renderProgress() : v.error ? renderError(v.error) : v.report ? renderReport(v.report, p) : v.plan ? renderPlan(v) : renderHint(p)}`;
+}
+
+// ---------- history ----------
+const TRIGGER = { app: 'From the app', schedule: 'Scheduled', cli: 'Command line', '': '' };
+const fmtWhen = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function historyRows(h) {
+  const rows = h.entries.map((e) => ({ kind: 'run', t: new Date(e.at).getTime(), e }))
+    .concat(h.missed.map((at) => ({ kind: 'missed', t: new Date(at).getTime(), at })));
+  return rows.sort((a, b) => a.t - b.t);
+}
+
+function renderHistory(p, v) {
+  const h = v.history;
+  if (!h) return `<div class="panel hint-panel">Loading history…</div>`;
+  if (h.error) return renderError(h.error);
+  if (!h.entries.length) return `<div class="panel hint-panel">No runs yet. Each run, from the app, the schedule or the command line, shows up here.</div>`;
+  const rows = historyRows(h);
+  const monthAgo = Date.now() - 30 * 86400e3;
+  const recent = rows.filter((r) => r.t >= monthAgo);
+  const runs = recent.filter((r) => r.kind === 'run');
+  const failed = runs.filter((r) => !r.e.ok).length;
+  const missed = recent.filter((r) => r.kind === 'missed').length;
+  const copied = runs.reduce((a, r) => a + r.e.bytes, 0);
+
+  // One bar per run (data copied), oldest on the left. Missed runs get a marker.
+  const shown = rows.slice(-60);
+  const max = Math.max(1, ...shown.map((r) => (r.kind === 'run' ? r.e.bytes : 0)));
+  const bars = shown.map((r, i) => {
+    if (r.kind === 'missed') {
+      return `<div class="hbar missed" data-hidx="${i}" aria-label="Missed scheduled run, ${esc(fmtWhen(r.at))}"><span>×</span></div>`;
+    }
+    const e = r.e;
+    // Square-root scale so small runs stay visible next to a 10 GB one.
+    const pct = e.bytes ? Math.max(3, Math.sqrt(e.bytes / max) * 100) : 0;
+    const cls = e.failure ? 'failed' : e.ok ? '' : 'problems';
+    return `<div class="hbar ${cls}" data-hidx="${i}" aria-label="${esc(fmtWhen(e.at))}: ${esc(e.summary)}">
+      <i style="height:${pct.toFixed(1)}%"></i>${cls ? '<span>!</span>' : ''}</div>`;
+  }).join('');
+  S.historyShown = shown;
+
+  const list = rows.slice().reverse().slice(0, 200).map((r) => {
+    if (r.kind === 'missed') {
+      return `<tr class="missed-row"><td><span class="state missed">× Missed</span></td><td>${esc(fmtWhen(r.at))}</td><td>Scheduled</td><td class="why">Windows didn't start this scheduled run.</td><td></td></tr>`;
+    }
+    const e = r.e;
+    const state = e.failure ? '<span class="state bad">! Didn\'t run</span>' : e.ok ? '<span class="state ok">✓ OK</span>' : '<span class="state bad">! Problems</span>';
+    return `<tr><td>${state}</td><td>${esc(fmtWhen(e.at))}</td><td>${esc(TRIGGER[e.trigger] ?? e.trigger)}</td><td class="why">${esc(e.summary)}</td><td class="size">${e.duration_ms ? (e.duration_ms / 1000).toFixed(e.duration_ms < 10000 ? 1 : 0) + 's' : ''}</td></tr>`;
+  }).join('');
+
+  return `<div class="stats hstats">
+      <div class="stat"><b>${runs.length}</b><span>runs in the last 30 days</span></div>
+      <div class="stat"><b>${failed}</b><span>with problems</span></div>
+      <div class="stat"><b>${missed}</b><span>scheduled runs missed</span></div>
+      <div class="stat"><b>${bytes(copied)}</b><span>copied</span></div>
+    </div>
+    <div class="panel hchart-panel">
+      <div class="hchart-head"><b>Data copied per run</b><span class="muted">Last ${shown.length} runs · hover a bar for details</span></div>
+      <div class="hchart" id="hchart">${bars}</div>
+      <div class="hchart-axis"><span>${esc(fmtWhen(shown[0].kind === 'run' ? shown[0].e.at : shown[0].at))}</span><span>${esc(fmtWhen(shown.at(-1).kind === 'run' ? shown.at(-1).e.at : shown.at(-1).at))}</span></div>
+      <div class="hkey"><span><i class="k-run"></i>Run</span><span><i class="k-bad">!</i>Problems or didn't run</span><span><i class="k-missed">×</i>Missed scheduled run</span></div>
+      <div class="htip" id="htip" hidden></div>
+    </div>
+    <div class="panel">
+      <table class="ops hist"><colgroup><col style="width:120px"><col style="width:170px"><col style="width:120px"><col><col style="width:70px"></colgroup>
+        <thead><tr><th>Result</th><th>When</th><th>Started by</th><th>What happened</th><th style="text-align:right">Time</th></tr></thead>
+        <tbody>${list}</tbody>
+      </table>
+    </div>`;
+}
+
+function showHistoryTip(bar) {
+  const tip = $('#htip');
+  if (!tip) return;
+  if (!bar) { tip.hidden = true; return; }
+  const r = S.historyShown?.[+bar.dataset.hidx];
+  if (!r) return;
+  tip.innerHTML = r.kind === 'missed'
+    ? `<b>${esc(fmtWhen(r.at))}</b><div>Missed scheduled run</div>`
+    : `<b>${esc(fmtWhen(r.e.at))}</b><div>${esc(r.e.summary)}</div><div class="muted">${esc(TRIGGER[r.e.trigger] ?? '')}${r.e.duration_ms ? ` · ${(r.e.duration_ms / 1000).toFixed(1)}s` : ''}</div>`;
+  tip.hidden = false;
+  const panel = bar.closest('.hchart-panel').getBoundingClientRect();
+  const b = bar.getBoundingClientRect();
+  const fill = (bar.querySelector('i') || bar.querySelector('span') || bar).getBoundingClientRect();
+  const x = Math.min(Math.max(b.left + b.width / 2 - panel.left, 120), panel.width - 120);
+  tip.style.left = `${x}px`;
+  tip.style.top = `${Math.max(fill.top - panel.top - 10, 46)}px`;
 }
 
 function renderHint(p) {
@@ -249,6 +405,10 @@ function renderPlan(v) {
   const ops = plan.ops;
   const banners = [];
   if (!plan.has_history) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">First run for this pair: nothing will be deleted. From the next run on, Twinfold remembers what both folders looked like and can follow deletes and renames.</div></div>`);
+  if (plan.delete_alert) banners.push(`<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>Large delete.</b> ${esc(plan.delete_alert)} Check the Deletes below before running. Scheduled runs of this pair stop rather than do this.</div></div>`);
+  const build = buildFolderSteps(plan.ops, current());
+  if (build) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>${build.count.toLocaleString()} of these steps are inside build or dependency folders</b> (${build.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them. Copies already on the other side are left alone.
+    <div class="banner-actions"><button class="btn" data-act="exclude-build" data-names="${esc(build.names.join('|'))}">Exclude these folders and preview again</button></div></div></div>`);
   if (plan.warnings.length) banners.push(`<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow">${plan.warnings.length} item${plan.warnings.length === 1 ? '' : 's'} couldn't be read and will be left alone:<ul>${plan.warnings.slice(0, 8).map((w) => `<li>${esc(w)}</li>`).join('')}${plan.warnings.length > 8 ? `<li>…and ${plan.warnings.length - 8} more</li>` : ''}</ul></div></div>`);
 
   if (!ops.length) {
@@ -295,6 +455,22 @@ function renderPlan(v) {
     ${shown.length > page.length ? `<div class="more">Showing ${page.length.toLocaleString()} of ${shown.length.toLocaleString()} · <button class="link-btn" data-act="more">Show more</button></div>` : ''}
     ${!shown.length ? `<div class="more">Nothing matches.</div>` : ''}`}
   </div>`;
+}
+
+// Steps inside folders like node_modules or target that the pair doesn't exclude yet.
+function buildFolderSteps(ops, p) {
+  if (!p) return null;
+  const excluded = new Set(p.options.exclude.map((x) => x.toLowerCase()));
+  const wanted = new Set(BUILD_DIRS.filter((d) => !excluded.has(d)));
+  const found = new Map();
+  let count = 0;
+  for (const o of ops) {
+    const hit = o.rel.split('/').find((seg) => wanted.has(seg.toLowerCase()));
+    if (hit) { count++; found.set(hit.toLowerCase(), (found.get(hit.toLowerCase()) || 0) + 1); }
+  }
+  if (count < 100) return null;
+  const names = [...found.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  return { count, names };
 }
 
 function renderSkips(skips) {
@@ -378,6 +554,13 @@ async function doPreview(p) {
 }
 
 async function doRun(ids) {
+  // A previewed mass delete needs a deliberate yes.
+  for (const id of ids) {
+    const v = view(id);
+    const o = S.pairs.find((p) => p.id === id)?.options || {};
+    const where = o.archive ? 'into the pair\'s _Twinfold_Archive folder' : o.use_recycle_bin ? 'to the Recycle Bin' : 'away permanently';
+    if (v.plan?.delete_alert && !(await confirmBox('Run this large delete?', `${v.plan.delete_alert} Deleted files go ${where}.`, 'Run anyway'))) return;
+  }
   const excluded = {};
   for (const id of ids) {
     const v = view(id);
@@ -414,16 +597,20 @@ let editingId = '';
 function openPairDialog(p) {
   editingId = p?.id || '';
   $('#pairDialogTitle').textContent = p ? `Edit “${p.name}”` : 'New folder pair';
-  const o = p?.options || { include: [], exclude: [], skip_hidden: false, skip_system: true, skip_read_only: false, compare_contents: false, use_recycle_bin: true };
+  const o = { include: [], exclude: [], skip_hidden: false, skip_system: true, skip_read_only: false, compare_contents: false, use_recycle_bin: true, archive: false, archive_keep_days: 30, max_delete_percent: 25, ...(p?.options || {}) };
   form.name.value = p?.name || '';
   form.left.value = p?.left || '';
   form.right.value = p?.right || '';
   form.mode.value = p?.mode || 'synchronize';
   form.include.value = o.include.join('\n');
   form.exclude.value = o.exclude.join('\n');
-  for (const k of ['skip_hidden', 'skip_system', 'skip_read_only', 'compare_contents', 'use_recycle_bin']) form[k].checked = !!o[k];
+  for (const k of ['skip_hidden', 'skip_system', 'skip_read_only', 'compare_contents', 'use_recycle_bin', 'archive']) form[k].checked = !!o[k];
+  form.archive_keep_days.value = o.archive_keep_days;
+  form.max_delete_percent.value = o.max_delete_percent;
   form.active.checked = p ? p.active : true;
-  const s = p?.schedule || { enabled: false, repeat: 'daily', time: '02:00', days: [1, 2, 3, 4, 5], every_hours: 4, wake: false };
+  const s = { enabled: false, repeat: 'daily', time: '02:00', days: [1, 2, 3, 4, 5], every_hours: 4, wake: false, only_on_ac: false, needs_network: false, ...(p?.schedule || {}) };
+  form.sched_ac.checked = !!s.only_on_ac;
+  form.sched_net.checked = !!s.needs_network;
   form.sched_enabled.checked = s.enabled;
   form.sched_repeat.value = s.repeat;
   form.sched_time.value = s.time;
@@ -432,7 +619,8 @@ function openPairDialog(p) {
   for (const box of form.querySelectorAll('[name=sched_day]')) box.checked = s.days.includes(+box.value);
   $('#scheduleSection').open = s.enabled;
   updateScheduleFields();
-  $('.advanced:not(#scheduleSection)').open = !!(o.include.length || o.exclude.length);
+  updateArchiveFields();
+  $('.advanced:not(#scheduleSection)').open = !!(o.include.length || o.exclude.length || o.archive);
   $('#pairError').hidden = true;
   $('#pairDialog').showModal();
   form.name.focus();
@@ -448,8 +636,28 @@ function formSchedule() {
     days: [...form.querySelectorAll('[name=sched_day]:checked')].map((b) => +b.value),
     every_hours: +form.sched_every.value,
     wake: form.sched_wake.checked,
+    only_on_ac: form.sched_ac.checked,
+    needs_network: form.sched_net.checked,
   };
 }
+
+function updateArchiveFields() {
+  $('[data-archive]').hidden = !form.archive.checked;
+}
+
+// Adds a preset's patterns to the Exclude box, skipping ones already there.
+function addPreset(kind) {
+  const have = lines(form.exclude.value);
+  const lower = new Set(have.map((x) => x.toLowerCase()));
+  const add = (kind === 'build' ? BUILD_DIRS : JUNK_FILES).filter((x) => !lower.has(x.toLowerCase()));
+  form.exclude.value = [...have, ...add].join('\n');
+  toast(add.length ? `Added ${add.length} pattern${add.length === 1 ? '' : 's'} to Exclude` : 'Those patterns are already there');
+}
+
+const clampInt = (v, lo, hi, dflt) => {
+  const n = Math.round(+v);
+  return Number.isFinite(n) && v !== '' ? Math.min(hi, Math.max(lo, n)) : dflt;
+};
 
 function updateScheduleFields() {
   const s = formSchedule();
@@ -459,7 +667,10 @@ function updateScheduleFields() {
   timeLabel.textContent = s.repeat === 'hourly' ? timeLabel.dataset.labelHourly : 'At';
   $('#scheduleSummary').textContent = s.enabled ? `· ${describeSchedule(s)}` : '· off';
 }
-form.addEventListener('change', (e) => { if (e.target.name?.startsWith('sched_')) updateScheduleFields(); });
+form.addEventListener('change', (e) => {
+  if (e.target.name?.startsWith('sched_')) updateScheduleFields();
+  if (e.target.name === 'archive') updateArchiveFields();
+});
 form.addEventListener('input', (e) => { if (e.target.name === 'sched_time') updateScheduleFields(); });
 
 form.addEventListener('submit', async (e) => {
@@ -483,6 +694,9 @@ form.addEventListener('submit', async (e) => {
       skip_read_only: form.skip_read_only.checked,
       compare_contents: form.compare_contents.checked,
       use_recycle_bin: form.use_recycle_bin.checked,
+      archive: form.archive.checked,
+      archive_keep_days: clampInt(form.archive_keep_days.value, 0, 3650, 30),
+      max_delete_percent: clampInt(form.max_delete_percent.value, 0, 100, 25),
     },
   };
   const btn = $('#pairSave');
@@ -506,6 +720,8 @@ form.addEventListener('submit', async (e) => {
 });
 
 form.addEventListener('click', async (e) => {
+  const preset = e.target.closest('[data-preset]')?.dataset.preset;
+  if (preset) return addPreset(preset);
   const side = e.target.closest('[data-browse]')?.dataset.browse;
   if (!side) return;
   try {
@@ -537,6 +753,10 @@ $('#openSettings').addEventListener('click', async () => {
     const s = await api.invoke('get_settings');
     settingsForm.close_to_tray.checked = !!s.close_to_tray;
     settingsForm.start_with_windows.checked = !!s.start_with_windows;
+    settingsForm.notify_problems.checked = s.notify_problems !== false;
+    settingsForm.notify_success.checked = !!s.notify_success;
+    const info = await api.invoke('scheduler_info');
+    $('#schedulerInfo').innerHTML = `Scheduled tasks run <code>${esc(info.task_exe)}</code>.${info.from_build_folder ? ' This copy of Twinfold runs from a build folder, so the tasks use a separate copy of it that cleaning or rebuilding the project can\'t delete.' : ''}`;
   } catch (e) {
     return toast(String(e));
   }
@@ -548,7 +768,12 @@ settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
     await api.invoke('save_settings', {
-      settings: { close_to_tray: settingsForm.close_to_tray.checked, start_with_windows: settingsForm.start_with_windows.checked },
+      settings: {
+        close_to_tray: settingsForm.close_to_tray.checked,
+        start_with_windows: settingsForm.start_with_windows.checked,
+        notify_problems: settingsForm.notify_problems.checked,
+        notify_success: settingsForm.notify_success.checked,
+      },
     });
     $('#settingsDialog').close();
     toast('Settings saved');
@@ -556,6 +781,10 @@ settingsForm.addEventListener('submit', async (e) => {
     $('#settingsError').textContent = String(err);
     $('#settingsError').hidden = false;
   }
+});
+
+$('#testNotify').addEventListener('click', () => {
+  api.invoke('test_notification').then(() => toast('Sent. If nothing appeared, check Windows Settings → System → Notifications.')).catch((e) => toast(String(e)));
 });
 
 // Scheduled runs happen in a separate process; pick up their results.
@@ -571,6 +800,7 @@ function watchForResult(id, before) {
 }
 window.addEventListener('focus', () => { if (!S.running) loadPairs(); });
 api.listen('tray-run-all', () => { if (!S.running) $('#runAll').click(); });
+api.listen('health', (ev) => setHealth(ev.payload));
 
 $('#pairList').addEventListener('click', (e) => {
   const id = e.target.closest('[data-id]')?.dataset.id;
@@ -603,6 +833,36 @@ main.addEventListener('click', async (e) => {
     case 'preview': return p && doPreview(p);
     case 'run': return p && doRun([p.id]);
     case 'cancel': return api.invoke('cancel');
+    case 'tab-sync':
+    case 'tab-history': {
+      const v = view(p.id);
+      v.tab = act === 'tab-history' ? 'history' : 'sync';
+      render();
+      if (v.tab === 'history') loadHistory(p.id);
+      return;
+    }
+    case 'repair':
+      try {
+        const exe = await api.invoke('repair_schedule', { id: p.id });
+        toast(`Schedule repaired. It now runs ${exe}. Use Run now to catch up.`);
+        await loadHealth();
+      } catch (err) {
+        toast(String(err));
+      }
+      return;
+    case 'exclude-build': {
+      const names = e.target.closest('[data-names]').dataset.names.split('|');
+      const have = new Set(p.options.exclude.map((x) => x.toLowerCase()));
+      const pair = { ...p, options: { ...p.options, exclude: [...p.options.exclude, ...names.filter((n) => !have.has(n))] } };
+      try {
+        await api.invoke('save_pair', { pair });
+        await loadPairs();
+        toast(`Excluded ${names.join(', ')}`);
+        return doPreview(current());
+      } catch (err) {
+        return toast(String(err));
+      }
+    }
     case 'test-schedule':
       render();
       try {
@@ -634,6 +894,9 @@ main.addEventListener('click', async (e) => {
       return;
   }
 });
+
+main.addEventListener('mouseover', (e) => showHistoryTip(e.target.closest('.hbar')));
+main.addEventListener('mouseleave', () => showHistoryTip(null));
 
 main.addEventListener('change', (e) => {
   const p = current();

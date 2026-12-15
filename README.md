@@ -22,14 +22,32 @@ A modern replacement for Microsoft SyncToy 2.1. You set up **folder pairs**, cho
 - **Copies are written to a temporary file and then renamed into place**, so an interrupted copy can't leave a half-written file.
 - **Deleting a file on one side while editing it on the other keeps the edit.**
 - **Deleted files go to the Recycle Bin** (default; you can turn it off per pair).
+- **Or keep old versions in an archive:** with "Keep old versions" on, deleted and replaced files move into `_Twinfold_Archive\<date time>\` at the top of the folder being changed. This works on USB and network drives, where the Recycle Bin doesn't. Archives older than a set number of days (default 30) are removed after each run. The archive folder itself is never synced.
+- **Large deletes need a yes.** If a run would delete more than a pair's limit (default 25% of a folder's files, and at least 50 files), the preview warns you and Run asks first. Scheduled and command-line runs stop instead and report why.
 - **Symlinks and junctions are skipped.**
+
+## Filters
+
+- **Exclude presets** in each pair's options: *Build & dependency folders* (`node_modules`, `target`, `dist`, `obj`, `__pycache__`, `.venv` and similar) and *Temporary & system files*.
+- **The preview suggests it:** when 100 or more steps are inside build or dependency folders, a banner offers to exclude them and preview again.
+- Excluding something never deletes copies already on the other side; they're just left alone.
+
+## Run history
+
+Each pair has a **History** tab. It shows run counts for the last 30 days, a bar per run (data copied; red for problems), missed scheduled runs, and a list of every run with what started it (app, schedule or command line). History is kept in `%APPDATA%\Twinfold\history`, and runs from before it existed are recovered from the log.
 
 ## Schedules, tray and startup
 
 - **Schedules** (in each pair's Edit dialog): every day, on chosen days, every few hours, or when you sign in to Windows.
   - Each schedule is a Windows Task Scheduler task under `\Twinfold\` that runs `Twinfold.exe --run <pair-id>` with no window, so it works even when Twinfold is closed.
   - Missed runs happen as soon as the PC is back on, and "Wake the PC" can wake it from sleep.
+  - **Conditions:** "Only when plugged in" and "Only when connected to a network". Windows Task Scheduler has no "unmetered network" condition, so Twinfold can't offer one.
   - If `Twinfold.exe` moves, the tasks are re-pointed the next time the app starts.
+  - **Running from a build folder** (`target\release`): the tasks run a copy at `%LOCALAPPDATA%\Twinfold\scheduled\Twinfold.exe`, so `cargo clean` or a failed rebuild can't break them. An installed Twinfold runs itself.
+- **Overdue warnings:** Twinfold works out when each schedule should have run and compares that with the runs it recorded. It also reads the task back from Task Scheduler. If runs were missed, or the task is missing, turned off, points at a missing program or reported an error, the pair gets a red banner explaining why, with **Repair schedule** and **Run now** buttons. The sidebar and tray tooltip show it too.
+  - While Twinfold is open or in the notification area, it checks every 15 minutes.
+  - If Twinfold is closed and Windows can't start it, nothing can report the problem until you open Twinfold or run `twinfold-cli list`. Use "Start with Windows" to keep the checks running.
+- **Notifications** (Settings): a Windows notification when a scheduled run fails, stops before a large delete, or is overdue. Optionally also after every successful scheduled run.
 - **Settings → Close to the notification area** keeps Twinfold running next to the clock when you close the window. The tray icon menu has **Open Twinfold**, **Run all active pairs** and **Quit Twinfold**.
 - **Settings → Start with Windows** starts Twinfold hidden in the notification area (`--tray`) when you sign in.
 - **Twinfold.exe switches:**
@@ -45,9 +63,10 @@ twinfold-cli list
 twinfold-cli preview "Photos backup"
 twinfold-cli run "Photos backup"
 twinfold-cli run --all
+twinfold-cli run "Photos backup" --allow-mass-delete
 ```
 
-Exit code 0 means everything succeeded. To schedule runs, point a Task Scheduler action at `twinfold-cli.exe run --all`. Results go to `%APPDATA%\Twinfold\logs\twinfold.log` and show up in the app.
+Exit code 0 means everything succeeded, and 1 means something failed. `list` also flags overdue scheduled pairs, and exits with 3 when there are any. To schedule runs, point a Task Scheduler action at `twinfold-cli.exe run --all`. Results go to `%APPDATA%\Twinfold\logs\twinfold.log` and show up in the app.
 
 ## Development
 

@@ -34,6 +34,23 @@
   pairs[0].schedule = { ...off, enabled: true, time: '01:30' };
   pairs[1].schedule = { ...off, enabled: true, repeat: 'weekly', days: [1, 3, 5], time: '18:00' };
   pairs[2].schedule = { ...off };
+  // Photos backup: a daily schedule that stopped running a week ago.
+  pairs[0].last_run.at = iso(7 * 86400e3 + 11 * 3600e3);
+  const day = (n, h = 0, m = 0) => { const d = new Date(now); d.setDate(d.getDate() - n); d.setHours(h, m, 12, 0); return d.toISOString(); };
+  const history = [];
+  for (let n = 30; n >= 8; n--) {
+    if (n === 19 || n === 20) continue; // missed
+    const copied = Math.round(50 + Math.random() * 3000);
+    const failed = n === 24 ? 3 : 0;
+    history.push({ at: day(n, 1, 30), ok: !failed, trigger: n === 15 ? 'app' : 'schedule', duration_ms: 20000 + copied * 30, copied, created: Math.round(copied / 9),
+      renamed: 0, deleted: n === 25 ? 130609 : Math.round(Math.random() * 20), skipped: 0, failed, bytes: copied * 3_500_000 * (n === 23 ? 12 : 1), cancelled: false, failure: null,
+      summary: `${copied.toLocaleString()} copied (${(copied * 3.5 / 1024).toFixed(1)} GB)${failed ? `, ${failed} failed` : ''}` });
+  }
+  const missedDays = [20, 19, 7, 6, 5, 4, 3, 2, 1, 0].map((n) => day(n, 1, 30).replace(/:12\.000Z$/, ':00.000Z'));
+  const health = {
+    p1: { pair_id: 'p1', pair_name: 'Photos backup', overdue: { missed: 7, first_missed: missedDays[3], last_missed: missedDays.at(-1) },
+      problem: 'The scheduled task starts C:\\Users\\you\\Projects\\Twinfold\\target\\release\\Twinfold.exe, which doesn\'t exist any more, so Windows can\'t run it.', repairable: true },
+  };
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let cancelled = false;
@@ -50,6 +67,11 @@
     get_settings: () => ({ ...settings }),
     save_settings: ({ settings: s }) => Object.assign(settings, s),
     run_scheduled_now: () => {},
+    get_health: () => pairs.map((p) => health[p.id] || { pair_id: p.id, pair_name: p.name, overdue: null, problem: null, repairable: false }),
+    repair_schedule: ({ id }) => { health[id] = { ...health[id], problem: null, repairable: false }; return 'C:\\Users\\you\\AppData\\Local\\Twinfold\\scheduled\\Twinfold.exe'; },
+    get_history: ({ id }) => (id === 'p1' ? { entries: structuredClone(history), missed: missedDays } : { entries: [], missed: [] }),
+    scheduler_info: () => ({ task_exe: 'C:\\Users\\you\\AppData\\Local\\Twinfold\\scheduled\\Twinfold.exe', from_build_folder: true }),
+    test_notification: () => {},
     delete_pair: ({ id }) => { pairs = pairs.filter((p) => p.id !== id); },
     reset_history: () => {},
     open_folder: () => {},
@@ -57,8 +79,11 @@
     cancel: () => { cancelled = true; },
     preview: async ({ id }) => {
       await wait(500);
+      const extra = id === 'p1' ? Array.from({ length: 240 }, (_, i) => ({ id: ops.length + i, expect: null, action: 'copy', target: 'right',
+        rel: `Projects/site/${i % 3 ? 'node_modules' : 'target'}/pkg${i}/index.js`, size: 2_000 + i, reason: 'new' })) : [];
       return { pair_id: id, mode: pairs.find((p) => p.id === id).mode, left_root: '', right_root: '', created_at: new Date().toISOString(),
-        has_history: id !== 'p3', left_count: 18_204, right_count: 18_111, ops: structuredClone(ops),
+        has_history: id !== 'p3', left_count: 18_204, right_count: 18_111, ops: [...structuredClone(ops), ...extra],
+        delete_alert: id === 'p2' ? 'This run would delete 6,412 of the 18,111 files on the right (35%), more than this pair\'s limit of 25%.' : null,
         skipped: [{ rel: 'Albums/notes.txt', note: 'Changed on the right only; Echo doesn\'t copy right to left' }],
         warnings: id === 'p2' ? ['Left: Couldn\'t read Private: Access is denied. (os error 5)'] : [] };
     },

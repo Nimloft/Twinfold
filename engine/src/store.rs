@@ -2,6 +2,7 @@
 //! (or $TWINFOLD_HOME). Shared by the app and the command-line tool.
 
 use crate::exec::RunReport;
+use crate::health::HistoryEntry;
 use crate::model::{AppSettings, FolderPair, LastRun};
 use crate::state::{norm_root, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,59 @@ impl Store {
         self.home.join("logs").join("twinfold.log")
     }
 
+    fn history_path(&self, id: &str) -> PathBuf {
+        self.home.join("history").join(format!("{id}.jsonl"))
+    }
+
+    /// Past runs of a pair, oldest first. The first time, it's rebuilt from the log so
+    /// runs from before history was kept still show up.
+    pub fn load_history(&self, pair: &FolderPair) -> Vec<HistoryEntry> {
+        match fs::read_to_string(self.history_path(&pair.id)) {
+            Ok(text) => text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
+            Err(_) => {
+                let entries = self.history_from_log(&pair.name);
+                if !entries.is_empty() {
+                    let text: String =
+                        entries.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
+                    let _ = write_atomic(&self.history_path(&pair.id), text.as_bytes());
+                }
+                entries
+            }
+        }
+    }
+
+    fn history_from_log(&self, name: &str) -> Vec<HistoryEntry> {
+        let Ok(text) = fs::read_to_string(self.log_path()) else { return vec![] };
+        let tag = format!("] {name}: ");
+        text.lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix('[')?;
+                let (at, summary) = rest.split_once(&tag)?;
+                (!at.contains(']')).then(|| HistoryEntry::from_summary(at, summary))
+            })
+            .collect()
+    }
+
+    fn append_history(&self, id: &str, entry: &HistoryEntry) -> Result<(), String> {
+        const KEEP: usize = 1000;
+        let path = self.history_path(id);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let line = serde_json::to_string(entry).map_err(|e| e.to_string())? + "\n";
+        let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
+        f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        drop(f);
+        // Trim now and then rather than letting it grow forever.
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() > KEEP + KEEP / 4 {
+            let kept: String = lines[lines.len() - KEEP..].iter().map(|l| format!("{l}\n")).collect();
+            write_atomic(&path, kept.as_bytes())?;
+        }
+        Ok(())
+    }
+
     fn load_config(&self) -> Result<ConfigFile, String> {
         match fs::read(self.config_path()) {
             // Notepad and Windows PowerShell like to add a UTF-8 byte-order mark.
@@ -173,8 +227,10 @@ impl Store {
         if pairs.iter().any(|p| p.id != pair.id && p.name.eq_ignore_ascii_case(&pair.name)) {
             return Err(format!("There's already a folder pair called \"{}\".", pair.name));
         }
+        let now = || Some(chrono::Local::now().to_rfc3339());
         if pair.id.is_empty() {
             pair.id = new_id();
+            pair.schedule_since = now();
             pairs.push(pair.clone());
         } else if let Some(slot) = pairs.iter_mut().find(|p| p.id == pair.id) {
             // New folders mean the old history no longer describes them.
@@ -182,8 +238,11 @@ impl Store {
                 self.reset_history(&pair.id)?;
             }
             pair.last_run = slot.last_run.clone();
+            // Runs "missed" before the schedule was changed weren't really missed.
+            pair.schedule_since = if slot.schedule != pair.schedule { now() } else { slot.schedule_since.clone() };
             *slot = pair.clone();
         } else {
+            pair.schedule_since = now();
             pairs.push(pair.clone());
         }
         self.save_pairs(&pairs)?;
@@ -194,6 +253,7 @@ impl Store {
         let mut pairs = self.load_pairs()?;
         pairs.retain(|p| p.id != id);
         self.save_pairs(&pairs)?;
+        let _ = fs::remove_file(self.history_path(id));
         self.reset_history(id)
     }
 
@@ -217,12 +277,16 @@ impl Store {
         }
     }
 
-    /// Saves the result on the pair and appends it to the log.
-    pub fn record_run(&self, report: &RunReport) -> Result<(), String> {
+    /// Saves the result on the pair, adds it to the pair's run history and appends it to
+    /// the log. `trigger` says what started the run: "app", "schedule" or "cli".
+    pub fn record_run(&self, report: &RunReport, trigger: &str) -> Result<(), String> {
         let mut pairs = self.load_pairs()?;
         if let Some(p) = pairs.iter_mut().find(|p| p.id == report.pair_id) {
+            // Make sure older runs are in the history file before this one goes after them.
+            let _ = self.load_history(p);
             p.last_run = Some(LastRun { at: report.started_at.clone(), ok: report.ok(), summary: report.summary() });
             self.save_pairs(&pairs)?;
+            let _ = self.append_history(&report.pair_id, &HistoryEntry::from_report(report, trigger));
         }
         let path = self.log_path();
         if let Some(dir) = path.parent() {

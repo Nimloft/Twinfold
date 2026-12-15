@@ -71,7 +71,21 @@ pub struct Options {
     pub compare_contents: bool,
     /// Send deleted and overwritten-by-delete files to the Recycle Bin.
     pub use_recycle_bin: bool,
+    /// Move deleted and overwritten files into `_Twinfold_Archive\<date time>` on the
+    /// side being changed, instead of the Recycle Bin. Works on external and network drives.
+    pub archive: bool,
+    /// Archive folders older than this many days are removed after a run (0 = keep forever).
+    pub archive_keep_days: u32,
+    /// Stop before a run that deletes more than this percentage of one side's files
+    /// (and at least [`MASS_DELETE_MIN`] files). 0 turns the check off.
+    pub max_delete_percent: u32,
 }
+
+/// Deleting fewer files than this never counts as a mass delete.
+pub const MASS_DELETE_MIN: usize = 50;
+
+/// Folder (at the top of a side) that holds archived versions. Never synced.
+pub const ARCHIVE_DIR: &str = "_Twinfold_Archive";
 
 impl Default for Options {
     fn default() -> Self {
@@ -83,6 +97,9 @@ impl Default for Options {
             skip_read_only: false,
             compare_contents: false,
             use_recycle_bin: true,
+            archive: false,
+            archive_keep_days: 30,
+            max_delete_percent: 25,
         }
     }
 }
@@ -115,11 +132,15 @@ pub struct Schedule {
     pub every_hours: u32,
     /// Wake the PC from sleep to run.
     pub wake: bool,
+    /// Don't start on battery power (and stop if the PC switches to battery).
+    pub only_on_ac: bool,
+    /// Only start when a network connection is available.
+    pub needs_network: bool,
 }
 
 impl Default for Schedule {
     fn default() -> Self {
-        Schedule { enabled: false, repeat: Repeat::Daily, time: "02:00".into(), days: vec![1, 2, 3, 4, 5], every_hours: 4, wake: false }
+        Schedule { enabled: false, repeat: Repeat::Daily, time: "02:00".into(), days: vec![1, 2, 3, 4, 5], every_hours: 4, wake: false, only_on_ac: false, needs_network: false }
     }
 }
 
@@ -162,7 +183,7 @@ impl Schedule {
 }
 
 /// App-wide preferences (stored next to the folder pairs).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     /// Closing the window keeps Twinfold running in the notification area.
@@ -172,6 +193,22 @@ pub struct AppSettings {
     /// The exe that scheduled tasks were last pointed at, so they can be
     /// re-pointed if Twinfold moves.
     pub task_exe: String,
+    /// Show a Windows notification when a scheduled run fails or is overdue.
+    pub notify_problems: bool,
+    /// Show a Windows notification after every scheduled run, even successful ones.
+    pub notify_success: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings {
+            close_to_tray: false,
+            start_with_windows: false,
+            task_exe: String::new(),
+            notify_problems: true,
+            notify_success: false,
+        }
+    }
 }
 
 /// 138909 → "138,909".
@@ -204,6 +241,10 @@ pub struct FolderPair {
     pub last_run: Option<LastRun>,
     #[serde(default)]
     pub schedule: Schedule,
+    /// When the schedule was last set up or changed, so runs missed before then
+    /// aren't reported as overdue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +314,10 @@ pub struct Plan {
     pub ops: Vec<Op>,
     pub skipped: Vec<Skip>,
     pub warnings: Vec<String>,
+    /// Set when the plan deletes far more than usual (see `Options::max_delete_percent`).
+    /// Unattended runs stop instead of carrying it out.
+    #[serde(default)]
+    pub delete_alert: Option<String>,
 }
 
 pub fn human_bytes(n: u64) -> String {

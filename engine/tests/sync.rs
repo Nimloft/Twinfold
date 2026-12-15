@@ -35,6 +35,7 @@ fn fx(mode: Mode) -> Fx {
         active: true,
         last_run: None,
         schedule: Schedule::default(),
+        schedule_since: None,
     };
     Fx { _tmp: tmp, left, right, store, pair }
 }
@@ -330,7 +331,7 @@ fn settings_and_schedules_round_trip() {
     let f = fx(Mode::Echo);
     let mut p = f.pair.clone();
     p.id.clear();
-    p.schedule = Schedule { enabled: true, repeat: Repeat::Weekly, time: "23:15".into(), days: vec![0, 3], every_hours: 4, wake: true };
+    p.schedule = Schedule { enabled: true, repeat: Repeat::Weekly, time: "23:15".into(), days: vec![0, 3], every_hours: 4, wake: true, only_on_ac: true, needs_network: false };
     let saved = f.store.upsert_pair(p.clone()).unwrap();
     f.store.save_settings(&AppSettings { close_to_tray: true, ..Default::default() }).unwrap();
     assert_eq!(f.store.find_pair(&saved.id).unwrap().schedule, p.schedule, "settings save keeps pairs");
@@ -364,4 +365,137 @@ fn store_validates_pairs() {
     assert!(f.store.upsert_pair(same).is_err());
 
     assert_eq!(f.store.find_pair("test").unwrap().id, saved.id, "lookup by name ignores case");
+}
+
+#[test]
+fn mass_delete_stops_unattended_runs() {
+    let mut f = fx(Mode::Echo);
+    for i in 0..80 {
+        put(&f.left, &format!("d/{i}.txt"), "x", 0);
+    }
+    put(&f.left, "keep.txt", "k", 0);
+    f.run();
+    assert_eq!(read(&f.right, "d/5.txt").as_deref(), Some("x"));
+    fs::remove_dir_all(f.left.join("d")).unwrap();
+
+    let plan = f.preview();
+    assert!(plan.delete_alert.as_deref().unwrap_or_default().contains("80 of the 81 files on the right"), "{:?}", plan.delete_alert);
+    let r = sync_now(&f.pair, &f.store, &mut |_| {}, &AtomicBool::new(false));
+    assert!(r.failure.as_deref().unwrap_or_default().starts_with("Stopped before changing anything"));
+    assert!(read(&f.right, "d/5.txt").is_some(), "nothing deleted");
+
+    // A previewed run (the user saw the warning) and the explicit override go ahead.
+    let r = sync_now_with(&f.pair, &f.store, &mut |_| {}, &AtomicBool::new(false), true);
+    assert!(r.ok(), "{:?}", r.failure);
+    assert!(read(&f.right, "d/5.txt").is_none());
+
+    // 0 turns the check off.
+    f.pair.options.max_delete_percent = 0;
+    for i in 0..80 {
+        put(&f.left, &format!("e/{i}.txt"), "x", 0);
+    }
+    f.run();
+    fs::remove_dir_all(f.left.join("e")).unwrap();
+    assert!(f.preview().delete_alert.is_none());
+}
+
+#[test]
+fn small_deletes_never_alert() {
+    let f = fx(Mode::Echo);
+    for i in 0..10 {
+        put(&f.left, &format!("{i}.txt"), "x", 0);
+    }
+    f.run();
+    for i in 0..10 {
+        fs::remove_file(f.left.join(format!("{i}.txt"))).unwrap();
+    }
+    put(&f.left, "other.txt", "o", 0);
+    assert!(f.preview().delete_alert.is_none(), "below the minimum count");
+}
+
+#[test]
+fn archive_keeps_deleted_and_overwritten_files() {
+    let mut f = fx(Mode::Echo);
+    f.pair.options.archive = true;
+    put(&f.left, "a/doc.txt", "v1", 0);
+    put(&f.left, "gone.txt", "bye", 0);
+    f.run();
+    put(&f.left, "a/doc.txt", "v2", 100);
+    fs::remove_file(f.left.join("gone.txt")).unwrap();
+    let r = f.run();
+    assert_eq!(r.counts.copied, 1);
+    assert_eq!(r.counts.deleted, 1);
+    assert_eq!(read(&f.right, "a/doc.txt").as_deref(), Some("v2"));
+    assert!(read(&f.right, "gone.txt").is_none());
+
+    let archive = f.right.join(ARCHIVE_DIR);
+    let runs: Vec<_> = fs::read_dir(&archive).unwrap().flatten().collect();
+    assert_eq!(runs.len(), 1, "one folder per run");
+    let run_dir = runs[0].path();
+    assert_eq!(read(&run_dir, "a/doc.txt").as_deref(), Some("v1"));
+    assert_eq!(read(&run_dir, "gone.txt").as_deref(), Some("bye"));
+
+    // The archive itself is never synced or deleted.
+    let plan = f.preview();
+    assert!(plan.ops.is_empty(), "{:?}", plan.ops);
+    let mut sync = f.pair.clone();
+    sync.mode = Mode::Synchronize;
+    assert!(preview(&sync, &f.store).unwrap().ops.is_empty());
+}
+
+#[test]
+fn old_archives_are_pruned() {
+    let mut f = fx(Mode::Echo);
+    f.pair.options.archive = true;
+    f.pair.options.archive_keep_days = 7;
+    let old = f.right.join(ARCHIVE_DIR).join("2020-01-01 000000");
+    let unrelated = f.right.join(ARCHIVE_DIR).join("my notes");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&unrelated).unwrap();
+    put(&old, "x.txt", "x", 0);
+    put(&f.left, "a.txt", "a", 0);
+    f.run();
+    assert!(!old.exists(), "old archive removed");
+    assert!(unrelated.exists(), "folders Twinfold didn't make are left alone");
+}
+
+#[test]
+fn runs_are_kept_in_history_including_old_log_lines() {
+    let f = fx(Mode::Echo);
+    let mut p = f.pair.clone();
+    p.id.clear();
+    let saved = f.store.upsert_pair(p).unwrap();
+    // A log from before history existed.
+    fs::create_dir_all(f.store.log_path().parent().unwrap()).unwrap();
+    fs::write(
+        f.store.log_path(),
+        "[2026-12-01T00:00:16+00:00] Test: 2,730 copied (1.1 GB), 935 folders created, 3 failed\n    failed  Copy on right: x — y\n[2026-12-01T00:00:16+00:00] Other pair: 1 copied (1 B)\n",
+    )
+    .unwrap();
+    put(&f.left, "a.txt", "a", 0);
+    let r = sync_now(&saved, &f.store, &mut |_| {}, &AtomicBool::new(false));
+    f.store.record_run(&r, "schedule").unwrap();
+
+    let h = f.store.load_history(&f.store.find_pair(&saved.id).unwrap());
+    assert_eq!(h.len(), 2, "{h:?}");
+    assert_eq!((h[0].copied, h[0].created, h[0].failed, h[0].ok), (2730, 935, 3, false));
+    assert_eq!(h[1].trigger, "schedule");
+    assert_eq!(h[1].copied, 1);
+    assert!(h[1].ok);
+}
+
+#[test]
+fn changing_a_schedule_resets_its_start() {
+    let f = fx(Mode::Echo);
+    let mut p = f.pair.clone();
+    p.id.clear();
+    p.schedule = Schedule { enabled: true, ..Schedule::default() };
+    let saved = f.store.upsert_pair(p).unwrap();
+    let since = saved.schedule_since.clone().expect("set on create");
+    let mut same = saved.clone();
+    same.schedule_since = None; // the app doesn't send it back
+    assert_eq!(f.store.upsert_pair(same.clone()).unwrap().schedule_since.as_deref(), Some(since.as_str()));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    same.schedule.time = "03:00".into();
+    assert_ne!(f.store.upsert_pair(same).unwrap().schedule_since.as_deref(), Some(since.as_str()));
 }

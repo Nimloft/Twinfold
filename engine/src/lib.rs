@@ -3,6 +3,7 @@
 
 mod exec;
 mod filter;
+mod health;
 mod model;
 mod plan;
 mod scan;
@@ -11,6 +12,8 @@ mod store;
 
 pub use exec::{execute, Counts, OpError, Progress, RunReport};
 pub use filter::Filter;
+pub use chrono::NaiveDateTime;
+pub use health::{missed_runs, now_local, overdue, parse_local, HistoryEntry, Overdue, GRACE_MINUTES};
 pub use model::*;
 pub use plan::{plan, quick_equal, MTIME_TOLERANCE_MS};
 pub use scan::{scan, Entry, Tree};
@@ -56,7 +59,52 @@ pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
             }
         }
     }
-    Ok(plan(pair, &left, &right, &snap))
+    let mut plan = plan(pair, &left, &right, &snap);
+    plan.delete_alert = delete_alert(pair, &plan);
+    Ok(plan)
+}
+
+/// Spots a run that would delete a large share of one side, e.g. because a folder
+/// was moved or a filter changed. The preview shows it; unattended runs stop.
+pub fn delete_alert(pair: &FolderPair, plan: &Plan) -> Option<String> {
+    let limit = pair.options.max_delete_percent;
+    if limit == 0 {
+        return None;
+    }
+    for (side, total) in [(Side::Left, plan.left_count), (Side::Right, plan.right_count)] {
+        let n = plan.ops.iter().filter(|o| o.action == Action::Delete && o.target == side).count();
+        if n >= MASS_DELETE_MIN && n * 100 > total.max(1) * limit as usize {
+            let pct = n * 100 / total.max(1);
+            return Some(format!(
+                "This run would delete {} of the {} files on the {side} ({pct}%), more than this pair's \
+                 limit of {limit}%.",
+                count(n),
+                count(total)
+            ));
+        }
+    }
+    None
+}
+
+/// Removes archive folders older than the pair's `archive_keep_days`.
+fn prune_archives(pair: &FolderPair, report: &mut RunReport) {
+    let days = pair.options.archive_keep_days;
+    if !pair.options.archive || days == 0 {
+        return;
+    }
+    let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(days as i64);
+    for root in [&pair.left, &pair.right] {
+        let Ok(items) = std::fs::read_dir(Path::new(root).join(ARCHIVE_DIR)) else { continue };
+        for item in items.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            let Ok(t) = chrono::NaiveDateTime::parse_from_str(&name, exec::ARCHIVE_STAMP) else { continue };
+            if t < cutoff && item.path().is_dir() {
+                if let Err(e) = std::fs::remove_dir_all(item.path()) {
+                    report.warnings.push(format!("Couldn't remove old archive {name}: {e}"));
+                }
+            }
+        }
+    }
 }
 
 /// Executes `plan` (minus the `excluded` step ids) and records the new snapshot.
@@ -73,6 +121,7 @@ pub fn run(
         Err(e) => return RunReport::failed(&pair.id, &pair.name, e),
     };
     let mut report = execute(pair, plan, excluded, progress, cancel);
+    prune_archives(pair, &mut report);
     match scan_both(pair) {
         Ok((left, right)) => {
             let next = Snapshot::refresh(&history(pair, store), &left, &right);
@@ -85,15 +134,38 @@ pub fn run(
     report
 }
 
-/// Preview + run in one go, for "Run" without a preview and for the command line.
+/// Preview + run in one go, for "Run" without a preview, scheduled runs and the command
+/// line. Nobody sees this preview, so a run that trips the mass-delete check stops.
 pub fn sync_now(
     pair: &FolderPair,
     store: &Store,
     progress: &mut dyn FnMut(&Progress),
     cancel: &AtomicBool,
 ) -> RunReport {
+    sync_now_with(pair, store, progress, cancel, false)
+}
+
+/// Like [`sync_now`]; `allow_mass_delete` carries out a run the mass-delete check would stop.
+pub fn sync_now_with(
+    pair: &FolderPair,
+    store: &Store,
+    progress: &mut dyn FnMut(&Progress),
+    cancel: &AtomicBool,
+    allow_mass_delete: bool,
+) -> RunReport {
     match preview(pair, store) {
-        Ok(plan) => run(pair, &plan, &HashSet::new(), store, progress, cancel),
+        Ok(plan) => match &plan.delete_alert {
+            Some(alert) if !allow_mass_delete => RunReport::failed(&pair.id, &pair.name, mass_delete_stop(alert)),
+            _ => run(pair, &plan, &HashSet::new(), store, progress, cancel),
+        },
         Err(e) => RunReport::failed(&pair.id, &pair.name, e),
     }
+}
+
+/// Why an unattended run stopped before a mass delete.
+pub fn mass_delete_stop(alert: &str) -> String {
+    format!(
+        "Stopped before changing anything. {alert} Preview the pair in Twinfold and run it from there if \
+         that's what you want, or raise the limit in the pair's options."
+    )
 }

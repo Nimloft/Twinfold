@@ -124,12 +124,17 @@ enum Outcome {
     Skipped(String),
 }
 
+/// Name format of one run's folder inside `_Twinfold_Archive`.
+pub const ARCHIVE_STAMP: &str = "%Y-%m-%d %H%M%S";
+
 struct Runner<'a> {
     progress: &'a mut dyn FnMut(&Progress),
     cancel: &'a AtomicBool,
     prog: Progress,
     last_emit: u64,
     recycle: bool,
+    /// This run's archive folder name, when the pair keeps old versions.
+    archive: Option<String>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -148,6 +153,26 @@ fn clear_read_only(p: &Path) {
 }
 
 impl Runner<'_> {
+    /// Moves `root/rel` into this run's archive folder on the same side.
+    fn archive_file(&self, stamp: &str, root: &Path, rel: &str) -> Result<(), String> {
+        let from = abs(root, rel);
+        let to = abs(&root.join(ARCHIVE_DIR).join(stamp), rel);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Couldn't create the archive folder: {e}"))?;
+        }
+        fs::rename(&from, &to).map_err(|e| format!("Couldn't move it to the archive: {e}"))
+    }
+
+    /// Gets rid of a file or (empty) folder the plan deletes: archive, Recycle Bin or delete.
+    fn discard(&self, root: &Path, rel: &str, dir: bool) -> Result<(), String> {
+        let p = abs(root, rel);
+        match &self.archive {
+            Some(_) if dir => fs::remove_dir(&p).map_err(err),
+            Some(stamp) => self.archive_file(stamp, root, rel),
+            None => self.remove_path(&p, dir),
+        }
+    }
+
     fn remove_path(&self, p: &Path, dir: bool) -> Result<(), String> {
         if self.recycle {
             trash::delete(p).map_err(|e| format!("Couldn't move it to the Recycle Bin: {e}"))
@@ -159,7 +184,8 @@ impl Runner<'_> {
         }
     }
 
-    fn copy(&mut self, src: &Path, dst: &Path, expect: Option<Stamp>) -> Result<Outcome, String> {
+    fn copy(&mut self, src: &Path, root: &Path, rel: &str, expect: Option<Stamp>) -> Result<Outcome, String> {
+        let dst = &abs(root, rel);
         match (fs::metadata(dst), expect) {
             (Ok(md), Some(e)) if md.is_dir() || stamp_of(&md) != e => {
                 return Ok(Outcome::Skipped("Changed since the preview, so it wasn't overwritten".into()))
@@ -183,7 +209,12 @@ impl Runner<'_> {
                 perms.set_readonly(true);
                 fs::set_permissions(&tmp, perms).map_err(err)?;
             }
-            clear_read_only(dst);
+            // Keep the version being replaced, if the pair archives old versions.
+            if let (Some(stamp), Some(_)) = (&self.archive, expect) {
+                self.archive_file(stamp, root, rel)?;
+            } else {
+                clear_read_only(dst);
+            }
             fs::rename(&tmp, dst).map_err(err)
         });
         if result.is_err() {
@@ -227,7 +258,7 @@ impl Runner<'_> {
         let dst = abs(&root, &op.rel);
         match op.action {
             Action::Mkdir => fs::create_dir_all(&dst).map(|_| Outcome::Done).map_err(err),
-            Action::Copy => self.copy(&abs(&source_root, &op.rel), &dst, op.expect),
+            Action::Copy => self.copy(&abs(&source_root, &op.rel), &root, &op.rel, op.expect),
             Action::Rename => {
                 let from = abs(&root, op.from_rel.as_deref().unwrap_or_default());
                 match fs::metadata(&from) {
@@ -247,14 +278,14 @@ impl Runner<'_> {
                 Ok(md) if md.is_dir() || Some(stamp_of(&md)) != op.expect => {
                     Ok(Outcome::Skipped("Changed since the preview, so it wasn't deleted".into()))
                 }
-                Ok(_) => self.remove_path(&dst, false).map(|_| Outcome::Done),
+                Ok(_) => self.discard(&root, &op.rel, false).map(|_| Outcome::Done),
             },
             Action::Rmdir => {
                 let Ok(mut items) = fs::read_dir(&dst) else { return Ok(Outcome::Done) };
                 if items.next().is_some() {
                     return Ok(Outcome::Skipped("The folder still has files in it, so it was kept".into()));
                 }
-                self.remove_path(&dst, true).map(|_| Outcome::Done)
+                self.discard(&root, &op.rel, true).map(|_| Outcome::Done)
             }
         }
     }
@@ -301,6 +332,7 @@ pub fn execute(
         },
         last_emit: 0,
         recycle: pair.options.use_recycle_bin,
+        archive: pair.options.archive.then(|| chrono::Local::now().format(ARCHIVE_STAMP).to_string()),
     };
 
     for (i, op) in ops.iter().enumerate() {

@@ -127,7 +127,7 @@ fn walk(dir: &Path, prefix: &str, filter: &Filter, tree: &mut Tree) {
             tree.warnings.push(format!("Skipped a name in {} that isn't valid Unicode", shown(prefix)));
             continue;
         };
-        if name.ends_with(TMP_SUFFIX) {
+        if name.ends_with(TMP_SUFFIX) || (prefix.is_empty() && name.eq_ignore_ascii_case(crate::model::ARCHIVE_DIR)) {
             continue;
         }
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };

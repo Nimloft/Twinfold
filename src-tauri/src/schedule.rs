@@ -5,7 +5,7 @@
 //! while the app is closed. Missed runs (PC off) start as soon as possible afterwards.
 
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use twinfold_engine::{FolderPair, Repeat};
 
@@ -78,11 +78,11 @@ pub fn task_xml(pair: &FolderPair, exe: &Path, user: &str, today: &str) -> Strin
   </Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <DisallowStartIfOnBatteries>{ac}</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>{ac}</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <RunOnlyIfNetworkAvailable>{net}</RunOnlyIfNetworkAvailable>
     <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
@@ -104,6 +104,8 @@ pub fn task_xml(pair: &FolderPair, exe: &Path, user: &str, today: &str) -> Strin
         mode = pair.mode.label(),
         user = esc(user),
         wake = s.wake,
+        ac = s.only_on_ac,
+        net = s.needs_network,
         exe = esc(&exe.to_string_lossy()),
         id = esc(&pair.id),
     )
@@ -178,13 +180,31 @@ mod tests {
                 options: Options::default(),
                 active: true,
                 last_run: None,
-                schedule: Schedule { enabled: true, repeat, time: "03:45".into(), days: vec![1, 3, 5], every_hours: 6, wake: true },
+                schedule: Schedule {
+                    enabled: true,
+                    repeat,
+                    time: "03:45".into(),
+                    days: vec![1, 3, 5],
+                    every_hours: 6,
+                    wake: true,
+                    only_on_ac: true,
+                    needs_network: true,
+                },
+                schedule_since: None,
             };
             register(&pair, &exe).unwrap_or_else(|e| panic!("{repeat:?}: {e}"));
             let q = schtasks(&["/Query", "/TN", &task_name(&pair), "/V", "/FO", "LIST"]).unwrap();
+            let info = query(&pair).expect("task readable");
+            let xml = schtasks(&["/Query", "/TN", &task_name(&pair), "/XML"]).unwrap();
             remove(&task_name(&pair));
             assert!(q.contains(expect), "{repeat:?}:\n{q}");
             assert!(q.contains("--run selftest"), "{q}");
+            assert_eq!(info.command.as_deref(), Some(exe.as_path()));
+            assert!(info.enabled);
+            assert_eq!(info.last_result.and_then(describe_result), None, "never run yet is fine");
+            assert!(xml.contains("<DisallowStartIfOnBatteries>true"), "{xml}");
+            assert!(xml.contains("<RunOnlyIfNetworkAvailable>true"), "{xml}");
+            assert!(query(&pair).is_none(), "gone after remove");
             assert!(schtasks(&["/Query", "/TN", &task_name(&pair)]).is_err(), "task deleted");
         }
     }
@@ -193,4 +213,66 @@ mod tests {
 /// Runs the pair's task right away (used to test a schedule).
 pub fn run_now(pair: &FolderPair) -> Result<(), String> {
     schtasks(&["/Run", "/TN", &task_name(pair)]).map(|_| ())
+}
+
+/// What Task Scheduler currently holds for a pair.
+#[derive(Debug, Clone)]
+pub struct TaskInfo {
+    /// The program the task starts (None if it couldn't be read reliably).
+    pub command: Option<PathBuf>,
+    pub enabled: bool,
+    /// The exit code / error of the last attempt to start it.
+    pub last_result: Option<u32>,
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = text.find(open)? + open.len();
+    let len = text[start..].find(close)?;
+    Some(&text[start..start + len])
+}
+
+/// Reads the pair's task back. None if there is no such task.
+pub fn query(pair: &FolderPair) -> Option<TaskInfo> {
+    let name = task_name(pair);
+    let xml = schtasks(&["/Query", "/TN", &name, "/XML"]).ok()?;
+    let command = between(&xml, "<Command>", "</Command>")
+        .map(|c| c.trim().trim_matches('"').replace("&amp;", "&"))
+        // Non-ASCII paths can come back mangled; don't judge a path we can't read.
+        .filter(|c| !c.contains('\u{FFFD}'))
+        .map(PathBuf::from);
+    let enabled = xml
+        .find("<Settings>")
+        .and_then(|i| between(&xml[i..], "<Enabled>", "</Enabled>"))
+        .is_none_or(|e| e.trim() != "false");
+    // The CSV's "Task To Run" column isn't quoted properly, but the columns before it
+    // are plain: host, name, next run, status, logon mode, last run, last result.
+    let csv = schtasks(&["/Query", "/TN", &name, "/V", "/FO", "CSV", "/NH"]).ok();
+    let last_result = csv.as_deref().and_then(|line| {
+        let field = line.trim().split("\",\"").nth(6)?;
+        field.trim_matches('"').parse::<i64>().ok().map(|n| n as u32)
+    });
+    Some(TaskInfo { command, enabled, last_result })
+}
+
+/// Plain-English meaning of a task's last result, if it's a problem.
+pub fn describe_result(code: u32) -> Option<String> {
+    Some(match code {
+        // 0 = fine, 1 = the sync ran but some files failed (shown with the last run),
+        // 0x41301 running, 0x41303 not run yet, 0x41306 stopped by the user.
+        0 | 1 | 0x41301 | 0x41303 | 0x41306 => return None,
+        2 => "Twinfold couldn't find this folder pair when the task ran.".into(),
+        0x8007_0002 | 0x8007_0003 => {
+            "Windows couldn't find the Twinfold program the task points at (error 0x80070002).".into()
+        }
+        0x8007_0005 => "Windows refused to start the task: access denied (0x80070005).".into(),
+        0x8007_010B => "The task's start-in folder doesn't exist (0x8007010B).".into(),
+        0x8007_10E0 => {
+            "Windows declined to start the task, usually because a condition wasn't met \
+             (on battery, offline) or the account wasn't signed in (0x800710E0)."
+                .into()
+        }
+        0x0004_1325 => "The task is queued behind another instance (0x41325).".into(),
+        0xC000_013A => "The run was stopped when Windows shut down or the user signed out (0xC000013A).".into(),
+        other => format!("Task Scheduler reported error 0x{other:08X} the last time it tried to run Twinfold."),
+    })
 }
