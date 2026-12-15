@@ -7,6 +7,8 @@
 //!   Twinfold.exe --run <id>   sync one pair with no window and exit (used by scheduled tasks)
 //!   Twinfold.exe --run-all    sync every active pair with no window and exit
 
+mod auto;
+mod backup;
 mod notify;
 mod schedule;
 mod updater;
@@ -97,21 +99,24 @@ struct Health {
     problem: Option<String>,
     /// "Repair schedule" (re-creating the task) should fix it.
     repairable: bool,
+    /// Not about the schedule: no successful run for a while, a nearly full drive.
+    warnings: Vec<String>,
 }
 
 impl Health {
     fn needs_attention(&self) -> bool {
-        self.overdue.is_some() || self.problem.is_some()
+        self.overdue.is_some() || self.problem.is_some() || !self.warnings.is_empty()
     }
 }
 
-fn pair_health(store: &eng::Store, pair: &eng::FolderPair) -> Health {
+fn pair_health(store: &eng::Store, pair: &eng::FolderPair, settings: &eng::AppSettings) -> Health {
     let mut h = Health {
         pair_id: pair.id.clone(),
         pair_name: pair.name.clone(),
         overdue: eng::overdue(pair, eng::now_local()),
         problem: None,
         repairable: false,
+        warnings: backup::pair_warnings(store, pair, settings),
     };
     if !pair.schedule.enabled {
         return h;
@@ -157,7 +162,8 @@ fn pair_health(store: &eng::Store, pair: &eng::FolderPair) -> Health {
 }
 
 fn all_health(store: &eng::Store) -> Vec<Health> {
-    store.load_pairs().unwrap_or_default().iter().map(|p| pair_health(store, p)).collect()
+    let settings = store.load_settings();
+    store.load_pairs().unwrap_or_default().iter().map(|p| pair_health(store, p, &settings)).collect()
 }
 
 /// Updates the tray tooltip and notifies about new problems. Runs in the background.
@@ -178,6 +184,17 @@ fn check_health(app: &AppHandle) {
     if st.store.load_settings().notify_problems {
         let mut seen = st.notified.lock().unwrap();
         for h in bad {
+            // Each warning once (a "for N days" warning once per day count is too chatty).
+            for w in &h.warnings {
+                let kind = w.split_once(" for ").map_or(w.as_str(), |(a, _)| a);
+                let kind = kind.split_once(':').map_or(kind, |(a, _)| a);
+                if seen.insert(format!("{}|warn|{kind}", h.pair_id)) {
+                    notify::show(&format!("{} needs attention", h.pair_name), w);
+                }
+            }
+            if h.overdue.is_none() && h.problem.is_none() {
+                continue;
+            }
             let key = format!(
                 "{}|{}|{}",
                 h.pair_id,
@@ -373,6 +390,8 @@ fn save_settings(app: AppHandle, settings: eng::AppSettings) -> Result<eng::AppS
     next.notify_problems = settings.notify_problems;
     next.notify_success = settings.notify_success;
     next.updates = settings.updates;
+    next.stale_days = settings.stale_days.min(365);
+    next.low_space_percent = settings.low_space_percent.min(50);
     set_start_with_windows(next.start_with_windows)?;
     st.store.save_settings(&next)?;
     st.close_to_tray.store(next.close_to_tray, Ordering::SeqCst);
@@ -684,6 +703,7 @@ fn main() {
                 show_main(app.handle());
             }
             updater::start_background(app.handle().clone());
+            auto::start(app.handle().clone());
             // Re-point tasks if Twinfold moved, then keep an eye on schedules for as long
             // as the app (or its tray icon) is running.
             let handle = app.handle().clone();
@@ -729,7 +749,15 @@ fn main() {
             updater::install_update,
             updater::whats_new,
             updater::dismiss_whats_new,
-            updater::release_notes
+            updater::release_notes,
+            backup::overview,
+            backup::list_archive,
+            backup::restore_version,
+            backup::last_verify,
+            backup::verify_pair,
+            backup::repair_pair,
+            backup::choose_conflict,
+            backup::archive_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");

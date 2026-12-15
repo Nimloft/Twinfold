@@ -17,16 +17,19 @@
 
 - **Folder pairs:** pick two folders, such as your Pictures folder and a backup drive, and choose how changes flow.
 - **Preview first:** see every copy, rename and delete before anything happens, and untick what you don't want.
-- **Schedules:** run pairs daily, on chosen days, every few hours or at sign-in, even when Twinfold is closed. It warns you if scheduled runs stop happening.
+- **Runs by itself:** on a schedule (even when Twinfold is closed), when the backup drive is plugged in, or in real time as files change.
 - **Safe by default:**
   - the first run never deletes anything
   - deleted files go to the Recycle Bin or a dated archive folder
   - a run that would delete an unusually large share of a folder asks first
-- **History:** a record of every run, including any scheduled runs that were missed.
+- **Restore:** browse old versions of any file and put one back in a click.
+- **Check your backup:** compare file contents byte for byte to catch corruption and failing drives.
+- **Conflicts:** when a file changed on both sides, choose which copy to keep, or keep both.
+- **Overview:** every pair at a glance, with warnings for missed runs, stale backups and full drives.
 - **Updates itself:** signed updates install with one click, or automatically.
 
 <p align="center">
-  <img src="docs/screenshots/history-dark.png" alt="Run history for a folder pair: runs per day, data copied and missed scheduled runs" width="820">
+  <img src="docs/screenshots/overview-dark.png" alt="The Overview: each folder pair's last successful sync, size, recent runs, content checks and free space on its backup drive" width="820">
 </p>
 
 ## The three modes

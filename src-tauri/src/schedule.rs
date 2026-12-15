@@ -191,6 +191,7 @@ mod tests {
                     needs_network: true,
                 },
                 schedule_since: None,
+                auto: Default::default(),
             };
             register(&pair, &exe).unwrap_or_else(|e| panic!("{repeat:?}: {e}"));
             let q = schtasks(&["/Query", "/TN", &task_name(&pair), "/V", "/FO", "LIST"]).unwrap();

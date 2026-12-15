@@ -3,12 +3,20 @@
 
 use crate::exec::RunReport;
 use crate::health::HistoryEntry;
-use crate::model::{AppSettings, FolderPair, LastRun};
+use crate::model::{AppSettings, FolderPair, LastRun, Stamp};
+use crate::verify::VerifyReport;
 use crate::state::{norm_root, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Files and bytes on one side of a pair.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct SideSize {
+    pub files: usize,
+    pub bytes: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -97,6 +105,45 @@ impl Store {
 
     pub fn log_path(&self) -> PathBuf {
         self.home.join("logs").join("twinfold.log")
+    }
+
+    fn verify_path(&self, id: &str) -> PathBuf {
+        self.home.join("verify").join(format!("{id}.json"))
+    }
+
+    /// The pair's last content check, if it has had one.
+    pub fn load_verify(&self, id: &str) -> Option<VerifyReport> {
+        fs::read(self.verify_path(id)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    pub fn save_verify(&self, report: &VerifyReport) -> Result<(), String> {
+        let path = self.verify_path(&report.pair_id);
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        write_atomic(&path, &serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?)
+    }
+
+    /// How much each side held at the end of the last run (from the snapshot, so it's
+    /// instant and works when a drive is unplugged).
+    pub fn pair_size(&self, pair: &FolderPair) -> Option<(SideSize, SideSize)> {
+        let snap = self.load_snapshot(&pair.id);
+        if snap.entries.is_empty() || !snap.matches(&pair.left, &pair.right) {
+            return None;
+        }
+        let mut l = SideSize::default();
+        let mut r = SideSize::default();
+        for e in snap.entries.values().filter(|e| !e.dir) {
+            if e.l != Stamp::default() {
+                l.files += 1;
+                l.bytes += e.l.size;
+            }
+            if e.r != Stamp::default() {
+                r.files += 1;
+                r.bytes += e.r.size;
+            }
+        }
+        Some((l, r))
     }
 
     fn history_path(&self, id: &str) -> PathBuf {
@@ -254,6 +301,7 @@ impl Store {
         pairs.retain(|p| p.id != id);
         self.save_pairs(&pairs)?;
         let _ = fs::remove_file(self.history_path(id));
+        let _ = fs::remove_file(self.verify_path(id));
         self.reset_history(id)
     }
 

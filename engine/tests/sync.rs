@@ -36,6 +36,7 @@ fn fx(mode: Mode) -> Fx {
         last_run: None,
         schedule: Schedule::default(),
         schedule_since: None,
+        auto: AutoRun::default(),
     };
     Fx { _tmp: tmp, left, right, store, pair }
 }

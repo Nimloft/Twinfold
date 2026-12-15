@@ -6,11 +6,13 @@ mod filter;
 mod health;
 mod model;
 mod plan;
+mod restore;
 mod scan;
 mod state;
 mod store;
+mod verify;
 
-pub use exec::{execute, Counts, OpError, Progress, RunReport};
+pub use exec::{conflict_copy_name, execute, Counts, OpError, Progress, RunReport};
 pub use filter::Filter;
 pub use chrono::NaiveDateTime;
 pub use health::{missed_runs, now_local, overdue, parse_local, HistoryEntry, Overdue, GRACE_MINUTES};
@@ -18,7 +20,9 @@ pub use model::*;
 pub use plan::{plan, quick_equal, MTIME_TOLERANCE_MS};
 pub use scan::{scan, Entry, Tree};
 pub use state::{SnapEntry, Snapshot};
-pub use store::{validate_pair, PairLock, Store};
+pub use restore::{archived_files, restore_file, ArchiveListing, ArchivedFile, RestoreTo, ARCHIVE_LIST_LIMIT};
+pub use store::{validate_pair, PairLock, SideSize, Store};
+pub use verify::{repair_plan, verify, VerifyProgress, VerifyReport};
 
 use std::collections::HashSet;
 use std::path::Path;

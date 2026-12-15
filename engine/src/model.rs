@@ -79,6 +79,59 @@ pub struct Options {
     /// Stop before a run that deletes more than this percentage of one side's files
     /// (and at least [`MASS_DELETE_MIN`] files). 0 turns the check off.
     pub max_delete_percent: u32,
+    /// What happens to a file changed on both sides since the last run.
+    pub on_conflict: ConflictPolicy,
+}
+
+/// What happens to a file changed on both sides since the last run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictPolicy {
+    /// Synchronize: the newer copy wins. Echo and Contribute: the left copy wins.
+    #[default]
+    Newer,
+    /// Leave it alone until you choose in Twinfold. Unattended runs skip it.
+    Ask,
+}
+
+/// Which copy of a conflicting file to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    /// Nobody has chosen yet: the step is skipped.
+    Undecided,
+    /// The left copy replaces the right one.
+    Left,
+    /// The right copy replaces the left one (Echo and Contribute: the right copy is kept as it is).
+    Right,
+    /// The winning copy takes the name; the other is kept next to it as a "conflict copy".
+    Both,
+}
+
+/// Both versions of a file that changed on both sides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conflict {
+    pub left: Stamp,
+    pub right: Stamp,
+    pub choice: Choice,
+}
+
+/// Runs that Twinfold starts by itself while it's running (in the window or the tray).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoRun {
+    /// Run when both folders become available, e.g. the backup drive is plugged in.
+    pub on_connect: bool,
+    /// Run shortly after files change.
+    pub watch: bool,
+    /// How long things must stay quiet after a change before the run starts.
+    pub watch_delay_secs: u32,
+}
+
+impl Default for AutoRun {
+    fn default() -> Self {
+        AutoRun { on_connect: false, watch: false, watch_delay_secs: 60 }
+    }
 }
 
 /// Deleting fewer files than this never counts as a mass delete.
@@ -100,6 +153,7 @@ impl Default for Options {
             archive: false,
             archive_keep_days: 30,
             max_delete_percent: 25,
+            on_conflict: ConflictPolicy::Newer,
         }
     }
 }
@@ -201,6 +255,10 @@ pub struct AppSettings {
     pub updates: UpdateMode,
     /// The version that last ran, to notice when Twinfold has been updated.
     pub last_version: String,
+    /// Warn when a pair hasn't synced successfully for this many days (0 = never).
+    pub stale_days: u32,
+    /// Warn when a destination drive has less than this percentage free (0 = never).
+    pub low_space_percent: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -225,6 +283,8 @@ impl Default for AppSettings {
             notify_success: false,
             updates: UpdateMode::Ask,
             last_version: String::new(),
+            stale_days: 7,
+            low_space_percent: 10,
         }
     }
 }
@@ -257,6 +317,9 @@ pub struct FolderPair {
     pub active: bool,
     #[serde(default)]
     pub last_run: Option<LastRun>,
+    /// Runs Twinfold starts by itself while it's running.
+    #[serde(default)]
+    pub auto: AutoRun,
     #[serde(default)]
     pub schedule: Schedule,
     /// When the schedule was last set up or changed, so runs missed before then
@@ -310,6 +373,9 @@ pub struct Op {
     /// What the target file looked like at preview time (None = it didn't exist).
     /// If it changed since, the step is skipped rather than clobbering new work.
     pub expect: Option<Stamp>,
+    /// Set when the file changed on both sides; the choice can be changed before running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<Conflict>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +402,33 @@ pub struct Plan {
     /// Unattended runs stop instead of carrying it out.
     #[serde(default)]
     pub delete_alert: Option<String>,
+}
+
+impl Plan {
+    /// Changes which copy of a conflicting file a run keeps.
+    pub fn choose(&mut self, op_id: usize, choice: Choice) -> Result<(), String> {
+        let mode = self.mode;
+        let op = self.ops.iter_mut().find(|o| o.id == op_id).ok_or("That step isn't in the preview.")?;
+        let c = op.conflict.as_mut().ok_or("That step isn't a conflict.")?;
+        c.choice = choice;
+        let newer = if c.left.mtime >= c.right.mtime { Side::Left } else { Side::Right };
+        // The copy that ends up under the file's name.
+        let winner = match (mode, choice) {
+            (_, Choice::Left) => Side::Left,
+            (Mode::Synchronize, Choice::Right) => Side::Right,
+            (Mode::Synchronize, _) => newer,
+            // Echo and Contribute only write to the right.
+            _ => Side::Left,
+        };
+        let (win, lose) = match winner {
+            Side::Left => (c.left, c.right),
+            Side::Right => (c.right, c.left),
+        };
+        op.target = winner.other();
+        op.size = win.size;
+        op.expect = Some(lose);
+        Ok(())
+    }
 }
 
 pub fn human_bytes(n: u64) -> String {

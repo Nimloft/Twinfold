@@ -17,6 +17,11 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
         New folder pair
       </button>
+      <button id="overviewBtn" class="pair-item overview-item" type="button">
+        <span class="glyph overview" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span>
+        <span style="min-width:0"><div class="name">Overview</div><div class="meta" id="overviewMeta">Every pair at a glance</div></span>
+        <span class="dot" id="overviewDot"></span>
+      </button>
       <nav id="pairList" class="pair-list" aria-label="Folder pairs"></nav>
       <div class="sidebar-foot">
         <div id="whatsNewCard" class="update-card whats-new" hidden></div>
@@ -125,6 +130,17 @@
             <p class="hint">Runs through Windows Task Scheduler, so it works even when Twinfold is closed. If the PC is off at that time, it runs as soon as it's back on. Twinfold warns you if scheduled runs stop happening.</p>
           </div>
         </details>
+        <details class="advanced" id="autoSection">
+          <summary>Also run automatically <span id="autoSummary" class="summary-note"></span></summary>
+          <label class="toggle"><input type="checkbox" name="auto_connect"> When both folders become available, e.g. the backup drive is plugged in</label>
+          <label class="toggle"><input type="checkbox" name="auto_watch"> When files change (real-time)</label>
+          <div class="inline-field" data-watch>
+            <span>Start once files have been quiet for</span>
+            <input type="number" name="auto_delay" min="5" max="3600" step="5">
+            <span>seconds</span>
+          </div>
+          <p class="hint">These work while Twinfold is open or in the notification area, so turn on <b>Start with Windows</b> in Settings. They use the same safety checks as scheduled runs, and a drive-connected run tells you when it's finished.</p>
+        </details>
         <details class="advanced">
           <summary>Filters and options</summary>
           <div class="grid2">
@@ -166,6 +182,12 @@
             <span>% of a folder's files (0 turns this off)</span>
           </div>
           <p class="hint">The preview warns you and asks first. Scheduled and command-line runs stop instead. Fewer than 50 deleted files never counts.</p>
+          <h3 class="opt-head">Files changed on both sides</h3>
+          <div class="radio-list compact">
+            <label><input type="radio" name="on_conflict" value="newer"> <span><b>Keep the newer copy</b><small>Echo and Contribute keep the left copy.</small></span></label>
+            <label><input type="radio" name="on_conflict" value="ask"> <span><b>Ask me</b><small>Leave them alone until you choose in the preview. Unattended runs skip them.</small></span></label>
+          </div>
+          <p class="hint">Either way, the preview lets you choose for each file: the left copy, the right copy, or keep both.</p>
         </details>
         <p id="pairError" class="form-error" role="alert" hidden></p>
       </div>
@@ -203,6 +225,18 @@
           <span><b>Notify me after every scheduled run</b><small>Also when it worked.</small></span>
         </label>
         <p class="hint"><button class="link-btn" type="button" id="testNotify" style="padding:0">Send a test notification</button></p>
+        <h3 class="opt-head">Warnings</h3>
+        <div class="inline-field">
+          <span>Warn when a pair that runs by itself hasn't synced for</span>
+          <input type="number" name="stale_days" min="0" max="365" step="1">
+          <span>days</span>
+        </div>
+        <div class="inline-field">
+          <span>Warn when a backup drive has less than</span>
+          <input type="number" name="low_space_percent" min="0" max="50" step="1">
+          <span>% free</span>
+        </div>
+        <p class="hint">Shown in the Overview and as notifications. 0 turns a warning off.</p>
         <p class="hint" id="schedulerInfo"></p>
         <h3 class="opt-head">Updates</h3>
         <div class="radio-list">
@@ -230,6 +264,16 @@
         <button class="btn" value="no">Cancel</button>
         <button id="confirmYes" class="btn danger" value="yes">OK</button>
       </footer>
+    </form>
+  </dialog>
+
+  <dialog id="verifyDialog" class="sheet small">
+    <form method="dialog">
+      <div class="sheet-body">
+        <h2 id="verifyTitle">Check backup contents</h2>
+        <div id="verifyBody"></div>
+      </div>
+      <footer class="sheet-foot" id="verifyFoot"></footer>
     </form>
   </dialog>
 

@@ -256,6 +256,7 @@ mod tests {
             last_run: last.map(|t| LastRun { at: to_iso(at(t)), ok: true, summary: String::new() }),
             schedule: s,
             schedule_since: None,
+            auto: Default::default(),
         }
     }
 

@@ -14,13 +14,15 @@ const S = {
   running: null,        // { ids, progress }
   runAllReports: null,
   menuOpen: false,
-  health: {},           // pair id -> { overdue, problem, repairable }
+  health: {},           // pair id -> { overdue, problem, repairable, warnings }
+  overview: null,       // per pair: sizes, free space, last success (Overview page)
+  autoRun: null,        // pair id Twinfold is syncing by itself (drive connected, real-time)
 };
 
 // Folders that can be rebuilt or re-downloaded, so backups usually skip them.
 const BUILD_DIRS = ['node_modules', 'target', 'dist', 'obj', '__pycache__', '.venv', 'venv', '.gradle', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache'];
 const JUNK_FILES = ['*.tmp', '~$*', 'Thumbs.db', 'desktop.ini', '.DS_Store'];
-const needsAttention = (h) => !!(h && (h.overdue || h.problem));
+const needsAttention = (h) => !!(h && (h.overdue || h.problem || h.warnings?.length));
 const PAGE = 400;
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -46,7 +48,7 @@ function describeSchedule(s) {
 const CLOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/></svg>';
 
 function view(id) {
-  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, report: null, error: null, previewing: false, tab: 'sync', history: null };
+  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, report: null, error: null, previewing: false, tab: 'sync', history: null, archive: null, archiveQuery: '', archiveLimit: 100 };
   return S.views[id];
 }
 const current = () => S.pairs.find((p) => p.id === S.selected);
@@ -95,11 +97,12 @@ async function loadPairs() {
     S.pairs = [];
     toast(String(e));
   }
-  if (S.selected !== 'runall' && !S.pairs.some((p) => p.id === S.selected)) S.selected = S.pairs[0]?.id ?? null;
+  if (S.selected !== 'runall' && S.selected !== 'overview' && !S.pairs.some((p) => p.id === S.selected)) S.selected = S.pairs[0]?.id ?? null;
   render();
   loadHealth();
   const p = current();
   if (p && view(p.id).tab === 'history') loadHistory(p.id);
+  if (S.selected === 'overview') loadOverview();
 }
 
 // Asks Task Scheduler about each schedule; slower than the pairs, so it fills in after.
@@ -129,7 +132,7 @@ async function loadHistory(id) {
 function renderSidebar() {
   const list = $('#pairList');
   list.innerHTML = S.pairs.map((p) => {
-    const busy = S.running && S.running.progress?.pairId === p.id;
+    const busy = (S.running && S.running.progress?.pairId === p.id) || S.autoRun === p.id;
     const lr = p.last_run;
     const h = S.health[p.id];
     const late = h?.overdue;
@@ -137,6 +140,7 @@ function renderSidebar() {
     const meta = busy ? 'Running…'
       : late ? `Missed ${late.missed} scheduled run${late.missed === 1 ? '' : 's'}`
       : h?.problem ? 'Schedule problem'
+      : h?.warnings?.length ? 'Needs attention'
       : lr ? `${ago(lr.at)} · ${lr.summary}` : 'Never run';
     return `<button class="pair-item ${p.id === S.selected ? 'selected' : ''} ${p.active ? '' : 'inactive'}" data-id="${esc(p.id)}" title="${esc(p.left)}  ${MODE[p.mode].glyph}  ${esc(p.right)}">
       <span class="glyph ${p.mode}">${MODE[p.mode].glyph}</span>
@@ -145,6 +149,7 @@ function renderSidebar() {
     </button>`;
   }).join('') || `<p class="pair-item meta" style="cursor:default;color:var(--faint)">No folder pairs yet</p>`;
   $('#runAll').disabled = !!S.running || !S.pairs.some((p) => p.active);
+  renderOverviewButton();
 }
 
 // ---------- main ----------
@@ -152,6 +157,7 @@ function render() {
   renderSidebar();
   const main = $('#main');
   if (S.selected === 'runall') return (main.innerHTML = renderRunAll());
+  if (S.selected === 'overview') return (main.innerHTML = renderOverview());
   const p = current();
   main.innerHTML = p ? renderPair(p) : renderEmpty();
 }
@@ -185,6 +191,7 @@ function renderPair(p) {
       <div class="seg" role="tablist" aria-label="View">
         <button role="tab" data-act="tab-sync" aria-selected="${v.tab === 'sync'}">Sync</button>
         <button role="tab" data-act="tab-history" aria-selected="${v.tab === 'history'}">History</button>
+        <button role="tab" data-act="tab-restore" aria-selected="${v.tab === 'restore'}">Restore</button>
       </div>
       <button class="btn" data-act="edit" ${busy ? 'disabled' : ''}>Edit</button>
       <button class="icon-btn" data-act="menu" aria-label="More actions" aria-expanded="${S.menuOpen}">
@@ -192,6 +199,7 @@ function renderPair(p) {
       </button>
       ${S.menuOpen ? `<div class="menu" role="menu">
         ${p.schedule?.enabled ? `<button data-act="test-schedule" ${busy ? 'disabled' : ''}>Run the scheduled task now</button>` : ''}
+        <button data-act="verify" ${busy ? 'disabled' : ''}>Check backup contents…</button>
         <button data-act="forget" ${busy ? 'disabled' : ''}>Forget sync history…</button>
         <button data-act="delete" class="danger" ${busy ? 'disabled' : ''}>Delete folder pair…</button>
       </div>` : ''}
@@ -199,7 +207,7 @@ function renderPair(p) {
   </header>
 
   ${renderHealth(p, busy)}
-  ${v.tab === 'history' ? renderHistory(p, v) : renderSyncTab(p, v, m, busy, busyHere, counts)}`;
+  ${v.tab === 'history' ? renderHistory(p, v) : v.tab === 'restore' ? renderRestore(p, v) : renderSyncTab(p, v, m, busy, busyHere, counts)}`;
 }
 
 function renderHealth(p, busy) {
@@ -209,12 +217,13 @@ function renderHealth(p, busy) {
   const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const title = o
     ? `Missed ${o.missed} scheduled run${o.missed === 1 ? '' : 's'}${o.missed > 1 ? `, since ${esc(when(o.first_missed))}` : ` (${esc(when(o.first_missed))})`}`
-    : 'This pair\'s schedule has a problem';
+    : h.problem ? 'This pair\'s schedule has a problem' : 'This pair needs attention';
   return `<div class="banner error health" role="alert">
     <svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg>
     <div class="grow">
       <b>${title}</b>
       ${h.problem ? `<div>${esc(h.problem)}</div>` : ''}
+      ${h.warnings?.length ? h.warnings.map((w) => `<div>${esc(w)}</div>`).join('') : ''}
       <div class="banner-actions">
         ${h.repairable ? `<button class="btn primary" data-act="repair" ${busy ? 'disabled' : ''}>Repair schedule</button>` : ''}
         <button class="btn ${h.repairable ? '' : 'primary'}" data-act="run" ${busy ? 'disabled' : ''}>Run now</button>
@@ -257,7 +266,7 @@ function renderSyncTab(p, v, m, busy, busyHere, counts) {
 }
 
 // ---------- history ----------
-const TRIGGER = { app: 'From the app', schedule: 'Scheduled', cli: 'Command line', '': '' };
+const TRIGGER = { app: 'From the app', schedule: 'Scheduled', cli: 'Command line', drive: 'Drive connected', watch: 'Files changed', '': '' };
 const fmtWhen = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function historyRows(h) {
@@ -375,10 +384,16 @@ function visibleOps(v) {
   return v.plan.ops.filter((o) => f.test(o) && (!q || o.rel.toLowerCase().includes(q) || (o.from_rel || '').toLowerCase().includes(q)));
 }
 
-function actionCell(o) {
+// A conflict that won't copy anything: undecided, or Echo/Contribute keeping the right copy.
+const conflictIdle = (o, mode) => o.conflict && (o.conflict.choice === 'undecided' || (o.conflict.choice === 'right' && mode !== 'synchronize'));
+
+function actionCell(o, mode) {
+  if (o.conflict?.choice === 'undecided') return '<span class="act rename">Wait <span class="tag">for your choice</span></span>';
+  if (conflictIdle(o, mode)) return '<span class="act rename">Keep <span class="tag">right copy</span></span>';
+  const both = o.conflict?.choice === 'both' ? ' <span class="tag">+ keep other</span>' : '';
   const side = o.target;
   switch (o.action) {
-    case 'copy': return `<span class="act copy">Copy <span class="tag">${side === 'right' ? '→ right' : '← left'}</span></span>`;
+    case 'copy': return `<span class="act copy">Copy <span class="tag">${side === 'right' ? '→ right' : '← left'}</span>${both}</span>`;
     case 'mkdir': return `<span class="act mkdir">New folder <span class="tag">${side === 'right' ? '→ right' : '← left'}</span></span>`;
     case 'rename': return `<span class="act rename">Rename <span class="tag">on ${side}</span></span>`;
     case 'delete': return `<span class="act delete">Delete <span class="tag">on ${side}</span></span>`;
@@ -409,6 +424,9 @@ function renderPlan(v) {
   const build = buildFolderSteps(plan.ops, current());
   if (build) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>${build.count.toLocaleString()} of these steps are inside build or dependency folders</b> (${build.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them. Copies already on the other side are left alone.
     <div class="banner-actions"><button class="btn" data-act="exclude-build" data-names="${esc(build.names.join('|'))}">Exclude these folders and preview again</button></div></div></div>`);
+  const undecided = ops.filter((o) => o.conflict?.choice === 'undecided').length;
+  if (undecided) banners.push(`<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>${undecided} file${undecided === 1 ? '' : 's'} changed on both sides.</b> Choose which copy to keep for each one under Conflicts. Undecided files are left alone.
+    <div class="banner-actions"><button class="btn" data-filter="conflict">Show conflicts</button></div></div></div>`);
   if (plan.warnings.length) banners.push(`<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow">${plan.warnings.length} item${plan.warnings.length === 1 ? '' : 's'} couldn't be read and will be left alone:<ul>${plan.warnings.slice(0, 8).map((w) => `<li>${esc(w)}</li>`).join('')}${plan.warnings.length > 8 ? `<li>…and ${plan.warnings.length - 8} more</li>` : ''}</ul></div></div>`);
 
   if (!ops.length) {
@@ -424,7 +442,7 @@ function renderPlan(v) {
     if (!n && key !== 'all') return '';
     return `<button class="chip ${v.filter === key ? 'on' : ''}" data-filter="${key}">${FILTERS[key].label} <b>${n.toLocaleString()}</b></button>`;
   };
-  const copyBytes = ops.filter((o) => o.action === 'copy' && !v.excluded.has(o.id)).reduce((a, o) => a + o.size, 0);
+  const copyBytes = ops.filter((o) => o.action === 'copy' && !v.excluded.has(o.id) && !conflictIdle(o, plan.mode)).reduce((a, o) => a + o.size, 0);
 
   return `${banners.join('')}
   <div class="panel">
@@ -445,10 +463,10 @@ function renderPlan(v) {
       <tbody>
         ${page.map((o) => `<tr class="${v.excluded.has(o.id) ? 'off' : ''}">
           <td><input type="checkbox" data-op="${o.id}" ${v.excluded.has(o.id) ? '' : 'checked'} aria-label="Include this step"></td>
-          <td>${actionCell(o)}</td>
+          <td>${actionCell(o, plan.mode)}</td>
           <td class="rel">${o.action === 'rename' ? `<span class="from">${esc(o.from_rel)} →</span>` : ''}${esc(o.rel)}</td>
           <td class="size">${o.action === 'copy' ? bytes(o.size) : ''}</td>
-          <td class="why">${whyCell(o)}</td>
+          <td class="why">${o.conflict ? conflictCell(o, plan.mode) : whyCell(o)}</td>
         </tr>`).join('')}
       </tbody>
     </table>
@@ -607,6 +625,13 @@ function openPairDialog(p) {
   for (const k of ['skip_hidden', 'skip_system', 'skip_read_only', 'compare_contents', 'use_recycle_bin', 'archive']) form[k].checked = !!o[k];
   form.archive_keep_days.value = o.archive_keep_days;
   form.max_delete_percent.value = o.max_delete_percent;
+  form.on_conflict.value = o.on_conflict || 'newer';
+  const auto = { on_connect: false, watch: false, watch_delay_secs: 60, ...(p?.auto || {}) };
+  form.auto_connect.checked = auto.on_connect;
+  form.auto_watch.checked = auto.watch;
+  form.auto_delay.value = auto.watch_delay_secs;
+  $('#autoSection').open = auto.on_connect || auto.watch;
+  updateAutoFields();
   form.active.checked = p ? p.active : true;
   const s = { enabled: false, repeat: 'daily', time: '02:00', days: [1, 2, 3, 4, 5], every_hours: 4, wake: false, only_on_ac: false, needs_network: false, ...(p?.schedule || {}) };
   form.sched_ac.checked = !!s.only_on_ac;
@@ -620,7 +645,7 @@ function openPairDialog(p) {
   $('#scheduleSection').open = s.enabled;
   updateScheduleFields();
   updateArchiveFields();
-  $('.advanced:not(#scheduleSection)').open = !!(o.include.length || o.exclude.length || o.archive);
+  $('.advanced:not(#scheduleSection):not(#autoSection)').open = !!(o.include.length || o.exclude.length || o.archive);
   $('#pairError').hidden = true;
   $('#pairDialog').showModal();
   form.name.focus();
@@ -639,6 +664,12 @@ function formSchedule() {
     only_on_ac: form.sched_ac.checked,
     needs_network: form.sched_net.checked,
   };
+}
+
+function updateAutoFields() {
+  $('[data-watch]').hidden = !form.auto_watch.checked;
+  const on = [form.auto_connect.checked && 'when the drive is connected', form.auto_watch.checked && 'when files change'].filter(Boolean);
+  $('#autoSummary').textContent = on.length ? `· ${on.join(', ')}` : '· off';
 }
 
 function updateArchiveFields() {
@@ -670,6 +701,7 @@ function updateScheduleFields() {
 form.addEventListener('change', (e) => {
   if (e.target.name?.startsWith('sched_')) updateScheduleFields();
   if (e.target.name === 'archive') updateArchiveFields();
+  if (e.target.name?.startsWith('auto_')) updateAutoFields();
 });
 form.addEventListener('input', (e) => { if (e.target.name === 'sched_time') updateScheduleFields(); });
 
@@ -686,6 +718,12 @@ form.addEventListener('submit', async (e) => {
     active: form.active.checked,
     last_run: old?.last_run ?? null,
     schedule: formSchedule(),
+    schedule_since: old?.schedule_since ?? null,
+    auto: {
+      on_connect: form.auto_connect.checked,
+      watch: form.auto_watch.checked,
+      watch_delay_secs: clampInt(form.auto_delay.value, 5, 3600, 60),
+    },
     options: {
       include: lines(form.include.value),
       exclude: lines(form.exclude.value),
@@ -697,6 +735,7 @@ form.addEventListener('submit', async (e) => {
       archive: form.archive.checked,
       archive_keep_days: clampInt(form.archive_keep_days.value, 0, 3650, 30),
       max_delete_percent: clampInt(form.max_delete_percent.value, 0, 100, 25),
+      on_conflict: form.on_conflict.value || 'newer',
     },
   };
   const btn = $('#pairSave');
@@ -756,6 +795,8 @@ $('#openSettings').addEventListener('click', async () => {
     settingsForm.notify_problems.checked = s.notify_problems !== false;
     settingsForm.notify_success.checked = !!s.notify_success;
     settingsForm.updates.value = s.updates || 'ask';
+    settingsForm.stale_days.value = s.stale_days ?? 7;
+    settingsForm.low_space_percent.value = s.low_space_percent ?? 10;
     renderVersionInfo();
     const info = await api.invoke('scheduler_info');
     $('#schedulerInfo').innerHTML = `Scheduled tasks run <code>${esc(info.task_exe)}</code>.${info.from_build_folder ? ' This copy of Twinfold runs from a build folder, so the tasks use a separate copy of it that cleaning or rebuilding the project can\'t delete.' : ''}`;
@@ -776,10 +817,13 @@ settingsForm.addEventListener('submit', async (e) => {
         notify_problems: settingsForm.notify_problems.checked,
         notify_success: settingsForm.notify_success.checked,
         updates: settingsForm.updates.value,
+        stale_days: clampInt(settingsForm.stale_days.value, 0, 365, 7),
+        low_space_percent: clampInt(settingsForm.low_space_percent.value, 0, 50, 10),
       },
     });
     $('#settingsDialog').close();
     toast('Settings saved');
+    loadHealth();
   } catch (err) {
     $('#settingsError').textContent = String(err);
     $('#settingsError').hidden = false;
@@ -948,6 +992,8 @@ main.addEventListener('click', async (e) => {
   const p = current();
   const jump = e.target.closest('[data-id]');
   if (jump && S.selected === 'runall') { S.selected = jump.dataset.id; return render(); }
+  const go = e.target.closest('[data-goto]')?.dataset.goto;
+  if (go) { S.selected = go; S.menuOpen = false; return render(); }
 
   const filter = e.target.closest('[data-filter]')?.dataset.filter;
   if (filter && p) { const v = view(p.id); v.filter = filter; v.limit = PAGE; return render(); }
@@ -967,13 +1013,25 @@ main.addEventListener('click', async (e) => {
     case 'run': return p && doRun([p.id]);
     case 'cancel': return api.invoke('cancel');
     case 'tab-sync':
-    case 'tab-history': {
+    case 'tab-history':
+    case 'tab-restore': {
       const v = view(p.id);
-      v.tab = act === 'tab-history' ? 'history' : 'sync';
+      v.tab = act.slice(4);
       render();
       if (v.tab === 'history') loadHistory(p.id);
+      if (v.tab === 'restore') loadArchive(p.id);
       return;
     }
+    case 'verify': {
+      const pair = S.pairs.find((x) => x.id === (e.target.closest('[data-pair]')?.dataset.pair || p?.id));
+      if (pair) { if (!e.target.closest('[data-pair]')) render(); openVerify(pair); }
+      return;
+    }
+    case 'refresh-overview': loadHealth(); return loadOverview();
+    case 'restore':
+    case 'restore-to':
+      return p && doRestore(p, +e.target.closest('[data-i]').dataset.i, act === 'restore-to');
+    case 'more-archive': { const v = view(p.id); v.archiveLimit += 100; return render(); }
     case 'repair':
       try {
         const exe = await api.invoke('repair_schedule', { id: p.id });
@@ -1035,6 +1093,13 @@ main.addEventListener('change', (e) => {
   const p = current();
   if (!p) return;
   const v = view(p.id);
+  if (e.target.dataset.choice !== undefined) {
+    const opId = +e.target.dataset.choice;
+    api.invoke('choose_conflict', { id: p.id, opId, choice: e.target.value })
+      .then((op) => { const i = v.plan.ops.findIndex((o) => o.id === opId); if (i >= 0) v.plan.ops[i] = op; render(); })
+      .catch((err) => { toast(String(err)); render(); });
+    return;
+  }
   if (e.target.id === 'toggleAll') {
     for (const o of visibleOps(v)) e.target.checked ? v.excluded.delete(o.id) : v.excluded.add(o.id);
     return render();
@@ -1047,6 +1112,17 @@ main.addEventListener('change', (e) => {
 });
 
 main.addEventListener('input', (e) => {
+  if (e.target.id === 'archiveSearch') {
+    const v = view(current().id);
+    v.archiveQuery = e.target.value;
+    v.archiveLimit = 100;
+    const pos = e.target.selectionStart;
+    render();
+    const box = $('#archiveSearch');
+    box.focus();
+    box.setSelectionRange(pos, pos);
+    return;
+  }
   if (e.target.id !== 'opSearch') return;
   const v = view(current().id);
   v.search = e.target.value;
@@ -1075,6 +1151,283 @@ api.listen('progress', (ev) => {
     else render();
   }
   renderSidebar();
+});
+
+// ---------- overview ----------
+async function loadOverview() {
+  try {
+    S.overview = await api.invoke('overview');
+  } catch (e) {
+    S.overview = { error: String(e) };
+  }
+  if (S.selected === 'overview' && !S.running) render();
+  renderOverviewButton();
+}
+
+function renderOverviewButton() {
+  const btn = $('#overviewBtn');
+  btn.classList.toggle('selected', S.selected === 'overview');
+  const bad = S.pairs.filter((p) => needsAttention(S.health[p.id])).length;
+  $('#overviewDot').className = `dot ${bad ? 'warn' : S.pairs.length ? 'ok' : ''}`;
+  $('#overviewMeta').textContent = !S.pairs.length ? 'Every pair at a glance' : bad ? `${bad} need${bad === 1 ? 's' : ''} attention` : 'Everything looks fine';
+}
+
+function spaceBar(d) {
+  if (!d.available || !d.space) return `<div class="space"><span class="muted">${d.available ? 'Free space unknown' : 'Not connected'}</span></div>`;
+  const used = 1 - d.space.free / d.space.total;
+  const low = d.space.free / d.space.total < 0.1;
+  return `<div class="space ${low ? 'low' : ''}">
+    <div class="space-bar" role="img" aria-label="${Math.round(used * 100)}% used"><i style="width:${(used * 100).toFixed(1)}%"></i></div>
+    <span>${bytes(d.space.free)} free of ${bytes(d.space.total)}</span>
+  </div>`;
+}
+
+function renderOverview() {
+  if (!S.pairs.length) return renderEmpty();
+  const o = S.overview;
+  if (o?.error) return renderError(o.error);
+  const byId = Object.fromEntries((Array.isArray(o) ? o : []).map((x) => [x.pair_id, x]));
+  const bad = S.pairs.filter((p) => needsAttention(S.health[p.id])).length;
+  const cards = S.pairs.map((p) => {
+    const x = byId[p.id];
+    const h = S.health[p.id];
+    const busy = S.autoRun === p.id || (S.running && S.running.ids.includes(p.id));
+    const state = busy ? ['busy', 'Syncing…'] : needsAttention(h) ? ['warn', 'Needs attention'] : !p.last_run ? ['', 'Never run'] : p.last_run.ok ? ['ok', 'OK'] : ['bad', 'Last run had problems'];
+    const auto = [p.schedule?.enabled && describeSchedule(p.schedule), p.auto?.on_connect && 'When the drive is connected', p.auto?.watch && 'Real-time'].filter(Boolean);
+    const issues = [h?.overdue && `Missed ${h.overdue.missed} scheduled run${h.overdue.missed === 1 ? '' : 's'}`, h?.problem, ...(h?.warnings || [])].filter(Boolean);
+    const dest = x?.size ? x.size[p.mode === 'synchronize' ? 0 : 1] : null;
+    return `<article class="ov-card ${state[0]}">
+      <header>
+        <span class="glyph ${p.mode}">${MODE[p.mode].glyph}</span>
+        <button class="ov-name link-btn" data-goto="${esc(p.id)}">${esc(p.name)}</button>
+        <span class="pill ${state[0]}">${state[1]}</span>
+      </header>
+      ${issues.length ? `<ul class="ov-issues">${issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+      <dl class="ov-facts">
+        <div><dt>Last successful sync</dt><dd>${x ? (x.last_success ? esc(ago(x.last_success)) : 'Never') : '…'}</dd></div>
+        <div><dt>Backed up</dt><dd>${dest ? `${bytes(dest.bytes)} · ${dest.files.toLocaleString()} files` : x ? 'Not yet' : '…'}</dd></div>
+        <div><dt>Last 30 days</dt><dd>${x ? `${x.runs_30_days} run${x.runs_30_days === 1 ? '' : 's'}${x.failed_30_days ? `, <span class="bad-text">${x.failed_30_days} with problems</span>` : ''}` : '…'}</dd></div>
+        <div><dt>Contents checked</dt><dd>${x?.verify ? `<span class="${x.verify.ok ? '' : 'bad-text'}">${esc(ago(x.verify.finished_at))}${x.verify.ok ? '' : ': problems found'}</span>` : 'Never'} · <button class="link-btn" data-act="verify" data-pair="${esc(p.id)}" ${S.running ? 'disabled' : ''}>Check now</button></dd></div>
+      </dl>
+      ${x ? x.destinations.map((d) => `<div class="ov-dest"><div class="ov-root" title="${esc(d.root)}">${esc(d.root)}</div>${spaceBar(d)}</div>`).join('') : ''}
+      <footer>${auto.length ? auto.map((a) => `<span class="badge">${esc(a)}</span>`).join('') : '<span class="muted">Runs when you start it</span>'}</footer>
+    </article>`;
+  }).join('');
+  return `<header class="pair-head">
+      <div class="titles"><h1>Overview</h1>
+        <div class="sub">${S.pairs.length} folder pair${S.pairs.length === 1 ? '' : 's'} · ${bad ? `${bad} need${bad === 1 ? 's' : ''} attention` : 'everything looks fine'}</div></div>
+      <div class="head-actions"><button class="btn" data-act="refresh-overview">Refresh</button></div>
+    </header>
+    <section class="ov-grid">${cards}</section>`;
+}
+
+// ---------- restore ----------
+async function loadArchive(id) {
+  try {
+    view(id).archive = await api.invoke('list_archive', { id });
+  } catch (e) {
+    view(id).archive = { files: [], truncated: false, error: String(e) };
+  }
+  if (S.selected === id && !S.running) render();
+}
+
+// Echo and Contribute restore into the left folder, so the next run backs the file up again.
+const restoreSide = (p, f) => (p.mode === 'synchronize' ? f.side : 'left');
+
+function renderRestore(p, v) {
+  const a = v.archive;
+  const off = !p.options.archive ? `<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>Keep old versions is off for this pair.</b> Replaced and deleted files ${p.options.use_recycle_bin ? 'go to the Recycle Bin, where you can restore them from' : 'are deleted for good'}. Turn it on to keep every version in a dated archive you can restore from here, including on USB and network drives.
+    <div class="banner-actions"><button class="btn" data-act="edit">Turn it on in the pair's options</button></div></div></div>` : '';
+  if (!a) return `${off}<div class="panel pad muted">Looking in the archive…</div>`;
+  if (a.error) return off + renderError(a.error);
+  if (!a.files.length) return `${off}<div class="empty small"><h2>Nothing archived yet</h2><p>When a run replaces or deletes a file, the old version shows up here, ready to restore.</p></div>`;
+  const q = v.archiveQuery.trim().toLowerCase();
+  const groups = new Map();
+  a.files.forEach((f, i) => {
+    if (q && !f.rel.toLowerCase().includes(q)) return;
+    const key = `${f.side}|${f.rel.toLowerCase()}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i);
+  });
+  const list = [...groups.values()];
+  const shown = list.slice(0, v.archiveLimit);
+  const dest = (f) => (restoreSide(p, f) === f.side ? `back on the ${f.side}` : 'back into the left folder');
+  return `${off}
+  <div class="panel">
+    <div class="toolbar">
+      <input type="search" id="archiveSearch" placeholder="Find a file…" value="${esc(v.archiveQuery)}" spellcheck="false">
+      <span class="sel">${groups.size.toLocaleString()} file${groups.size === 1 ? '' : 's'} · ${a.files.length.toLocaleString()} version${a.files.length === 1 ? '' : 's'}${a.truncated ? ' (the first 50,000)' : ''}</span>
+    </div>
+    <div class="restore-list">
+      ${shown.map((idx) => {
+        const first = a.files[idx[0]];
+        return `<section class="rgroup">
+          <div class="rhead"><span class="rel">${esc(first.rel)}</span><span class="tag">${first.side}</span><span class="muted">${idx.length} version${idx.length === 1 ? '' : 's'}</span></div>
+          ${idx.map((i) => {
+            const f = a.files[i];
+            return `<div class="rrow">
+              <span class="when">${esc(fmtWhen(f.archived_at))}</span>
+              <span class="muted">edited ${esc(fmtWhen(new Date(f.mtime).toISOString()))}</span>
+              <span class="size">${bytes(f.size)}</span>
+              <span class="ractions">
+                <button class="btn small" data-act="restore" data-i="${i}" title="Put this version ${dest(f)}">Restore</button>
+                <button class="link-btn" data-act="restore-to" data-i="${i}">Save a copy…</button>
+              </span>
+            </div>`;
+          }).join('')}
+        </section>`;
+      }).join('')}
+      ${!shown.length ? '<div class="more">Nothing matches.</div>' : ''}
+      ${list.length > shown.length ? `<div class="more">Showing ${shown.length} of ${list.length.toLocaleString()} files · <button class="link-btn" data-act="more-archive">Show more</button></div>` : ''}
+    </div>
+  </div>
+  <p class="hint">Restoring never loses anything: if there's a file in the way, it's archived first. ${p.mode === 'synchronize' ? 'The next run copies the restored file to the other side.' : 'Files go back into the left folder, and the next run copies them to the backup again.'}</p>`;
+}
+
+async function doRestore(p, i, toFolder) {
+  const v = view(p.id);
+  const f = v.archive.files[i];
+  const name = f.rel.split('/').pop();
+  const toSide = restoreSide(p, f);
+  let folder = null;
+  if (toFolder) {
+    folder = await api.pick().catch(() => null);
+    if (!folder) return;
+  } else {
+    const root = toSide === 'left' ? p.left : p.right;
+    const ok = await confirmBox(`Restore “${name}”?`, `The version archived on ${fmtWhen(f.archived_at)} goes back to ${root}\\${f.rel.replaceAll('/', '\\')}. If there's a file there now, it's moved to the archive first.`, 'Restore');
+    if (!ok) return;
+  }
+  try {
+    const to = await api.invoke('restore_version', { id: p.id, side: f.side, version: f.version, rel: f.rel, toSide, toFolder: folder });
+    toast(`Restored to ${to}`);
+    loadArchive(p.id);
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+// ---------- conflicts ----------
+function conflictCell(o, mode) {
+  const c = o.conflict;
+  const when = (s) => new Date(s.mtime).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const newer = c.left.mtime >= c.right.mtime ? 'left' : 'right';
+  const side = (name, s) => `<span class="cv ${newer === name ? 'newer' : ''}"><b>${name === 'left' ? 'Left' : 'Right'}</b> ${bytes(s.size)}, ${esc(when(s))}${newer === name ? ' · newer' : ''}</span>`;
+  const sync = mode === 'synchronize';
+  const opts = [
+    ['undecided', 'Decide later'],
+    ['left', sync ? 'Keep the left copy' : 'Use the left copy'],
+    ['right', 'Keep the right copy'],
+    ['both', 'Keep both'],
+  ];
+  return `<div class="conflict-cell">
+    <span class="conflict">${c.choice === 'undecided' ? 'Changed on both sides' : 'Conflict'}</span>
+    <div class="cvs">${side('left', c.left)}${side('right', c.right)}</div>
+    <select data-choice="${o.id}" aria-label="Which copy to keep">${opts.map(([v, l]) => `<option value="${v}" ${c.choice === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+  </div>`;
+}
+
+// ---------- verify ----------
+let verifyState = null;
+
+async function openVerify(p) {
+  verifyState = { id: p.id, name: p.name, mode: p.mode, running: true, progress: null, report: null, error: null, repair: null };
+  renderVerify();
+  $('#verifyDialog').showModal();
+  try {
+    verifyState.report = await api.invoke('verify_pair', { id: p.id });
+  } catch (e) {
+    verifyState.error = String(e);
+  }
+  verifyState.running = false;
+  renderVerify();
+  if (S.selected === 'overview') loadOverview();
+}
+
+function renderVerify() {
+  const s = verifyState;
+  if (!s) return;
+  $('#verifyTitle').textContent = `Check “${s.name}”`;
+  const body = $('#verifyBody');
+  const foot = $('#verifyFoot');
+  if (s.running) {
+    const pr = s.progress;
+    const pct = pr?.bytes_total ? Math.round((pr.bytes_done / pr.bytes_total) * 100) : 0;
+    body.innerHTML = `<p>Reading every file on both sides and comparing them byte for byte. This catches corruption and failing drives that dates and sizes can't. Large backups take a while.</p>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <p class="muted small">${pr ? `${pr.files_done.toLocaleString()} of ${pr.files_total.toLocaleString()} files · ${bytes(pr.bytes_done)} of ${bytes(pr.bytes_total)}` : 'Scanning both folders…'}</p>
+      ${pr?.current ? `<p class="muted small ellipsis">${esc(pr.current)}</p>` : ''}`;
+    foot.innerHTML = '<button class="btn" type="button" data-v="cancel">Stop</button>';
+    return;
+  }
+  if (s.error) {
+    body.innerHTML = `<p class="form-error">${esc(s.error)}</p>`;
+    foot.innerHTML = '<button class="btn primary" value="close">Close</button>';
+    return;
+  }
+  const r = s.report;
+  const pending = r.pending ? `<p class="muted">${r.pending.toLocaleString()} file${r.pending === 1 ? '' : 's'} differ in size or date, so the next run syncs them anyway; they weren't checked.</p>` : '';
+  if (r.cancelled) {
+    body.innerHTML = `<p>Stopped after checking ${r.checked.toLocaleString()} files. Nothing was saved.</p>`;
+  } else if (!r.different.length && !r.unreadable.length) {
+    body.innerHTML = s.repair
+      ? `<div class="banner ok"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div class="grow"><b>Repaired.</b> ${esc(s.repair)}</div></div>`
+      : `<div class="banner ok"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div class="grow"><b>Everything matches.</b> ${r.checked.toLocaleString()} files (${bytes(r.bytes)}) are identical on both sides.</div></div>${pending}`;
+  } else {
+    body.innerHTML = `${r.different.length ? `<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>${r.different.length.toLocaleString()} file${r.different.length === 1 ? ' doesn\'t' : 's don\'t'} match</b>, even though the size and date do. One copy is damaged.
+      <ul class="file-list">${r.different.slice(0, 50).map((x) => `<li>${esc(x)}</li>`).join('')}${r.different.length > 50 ? `<li>…and ${r.different.length - 50} more</li>` : ''}</ul></div></div>` : ''}
+      ${r.unreadable.length ? `<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>${r.unreadable.length} file${r.unreadable.length === 1 ? '' : 's'} couldn't be read</b>, which can mean a failing drive.<ul class="file-list">${r.unreadable.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>` : ''}
+      <p class="muted">${r.checked.toLocaleString()} files checked (${bytes(r.bytes)}).</p>${pending}
+      ${s.repair ? `<p>${esc(s.repair)}</p>` : ''}`;
+  }
+  const fix = r.different.length && !r.cancelled;
+  foot.innerHTML = `${fix ? `<button class="btn" type="button" data-v="left">Copy the left versions over the right</button>` : ''}
+    ${fix && s.mode === 'synchronize' ? `<button class="btn" type="button" data-v="right">Copy the right versions over the left</button>` : ''}
+    <button class="btn primary" value="close">Close</button>`;
+}
+
+$('#verifyFoot').addEventListener('click', async (e) => {
+  const act = e.target.closest('[data-v]')?.dataset.v;
+  if (!act || !verifyState) return;
+  if (act === 'cancel') return api.invoke('cancel');
+  const s = verifyState;
+  const from = act;
+  const ok = await confirmBox('Replace the damaged copies?', `The ${from} versions of ${s.report.different.length} file${s.report.different.length === 1 ? '' : 's'} are copied over the ${other(from)} ones. Only choose this if you know the ${from} side is the good one.${S.pairs.find((p) => p.id === s.id)?.options.archive ? ' The replaced copies go to the archive.' : ''}`, 'Copy them');
+  if (!ok) return;
+  try {
+    const r = await api.invoke('repair_pair', { id: s.id, rels: s.report.different, from });
+    s.repair = r.errors.length || r.failure ? `Some files couldn't be copied: ${r.failure || r.errors.map((x) => x.rel).join(', ')}` : `Copied ${r.counts.copied} file${r.counts.copied === 1 ? '' : 's'} from the ${from}. Check again to confirm.`;
+    if (!r.errors.length && !r.failure) s.report.different = [];
+  } catch (err) {
+    s.repair = String(err);
+  }
+  renderVerify();
+  loadPairs();
+});
+$('#verifyDialog').addEventListener('cancel', (e) => { if (verifyState?.running) e.preventDefault(); });
+api.listen('verify-progress', (ev) => {
+  if (!verifyState?.running) return;
+  verifyState.progress = ev.payload;
+  renderVerify();
+});
+
+// ---------- runs Twinfold starts by itself ----------
+api.listen('auto-run', (ev) => {
+  const e = ev.payload;
+  S.autoRun = e.done ? null : e.pair_id;
+  if (e.done) {
+    loadPairs();
+    if (S.selected === 'overview') loadOverview();
+  } else {
+    renderSidebar();
+  }
+});
+
+$('#overviewBtn').addEventListener('click', () => {
+  S.selected = 'overview';
+  S.menuOpen = false;
+  render();
+  loadOverview();
 });
 
 loadPairs();

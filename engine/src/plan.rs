@@ -50,6 +50,8 @@ struct Planner<'a> {
     right: &'a Tree,
     snap: &'a Snapshot,
     compare_contents: bool,
+    /// Leave conflicts undecided until someone chooses.
+    ask: bool,
     ops: Vec<Op>,
     skipped: Vec<Skip>,
 }
@@ -79,7 +81,7 @@ impl<'a> Planner<'a> {
         expect: Option<Stamp>,
     ) {
         let id = self.ops.len();
-        self.ops.push(Op { id, action, target, rel: rel.to_string(), from_rel, size, reason, note, expect });
+        self.ops.push(Op { id, action, target, rel: rel.to_string(), from_rel, size, reason, note, expect, conflict: None });
     }
 
     fn skip(&mut self, rel: &str, note: impl Into<String>) {
@@ -94,6 +96,22 @@ impl<'a> Planner<'a> {
         } else {
             self.push(Action::Copy, to, &e.rel, None, e.stamp.size, reason, note, existing.map(|x| x.stamp));
         }
+    }
+
+    /// Copies the winning side over the other, remembering both versions so the
+    /// choice can be changed in the preview.
+    fn conflict(&mut self, from: Side, l: &Entry, r: &Entry, note: &str) {
+        let ask = self.ask;
+        let (src, dst) = if from == Side::Left { (l, r) } else { (r, l) };
+        let note = if ask { "Changed on both sides; choose which copy to keep" } else { note };
+        self.copy(from, src, Some(dst), Reason::Conflict, Some(note.to_string()));
+        let op = self.ops.last_mut().expect("just pushed");
+        let choice = match (ask, from) {
+            (true, _) => Choice::Undecided,
+            (false, Side::Left) => Choice::Left,
+            (false, Side::Right) => Choice::Right,
+        };
+        op.conflict = Some(Conflict { left: l.stamp, right: r.stamp, choice });
     }
 
     fn remove(&mut self, on: Side, e: &Entry) {
@@ -188,16 +206,12 @@ impl<'a> Planner<'a> {
         let newer = if l.stamp.mtime >= r.stamp.mtime { Side::Left } else { Side::Right };
 
         if self.mode == Mode::Synchronize {
-            let (from, reason, note) = match (lc, rc) {
-                (true, false) => (Side::Left, Reason::Changed, None),
-                (false, true) => (Side::Right, Reason::Changed, None),
-                _ if s.is_some() => {
-                    (newer, Reason::Conflict, Some("Changed on both sides; the newer copy wins".to_string()))
-                }
-                _ => (newer, Reason::Changed, Some("Different on each side; the newer copy wins".to_string())),
-            };
-            let (src, dst) = if from == Side::Left { (l, r) } else { (r, l) };
-            self.copy(from, src, Some(dst), reason, note);
+            match (lc, rc) {
+                (true, false) => self.copy(Side::Left, l, Some(r), Reason::Changed, None),
+                (false, true) => self.copy(Side::Right, r, Some(l), Reason::Changed, None),
+                _ if s.is_some() => self.conflict(newer, l, r, "Changed on both sides; the newer copy wins"),
+                _ => self.conflict(newer, l, r, "Different on each side; the newer copy wins"),
+            }
             return;
         }
 
@@ -208,13 +222,10 @@ impl<'a> Planner<'a> {
             } else {
                 self.skip(&l.rel, "The right copy is newer, so it wasn't overwritten");
             }
+        } else if lc && rc {
+            self.conflict(Side::Left, l, r, "Also changed on the right; the left copy wins");
         } else if lc {
-            let (reason, note) = if rc {
-                (Reason::Conflict, Some("Also changed on the right; the left copy wins".to_string()))
-            } else {
-                (Reason::Changed, None)
-            };
-            self.copy(Side::Left, l, Some(r), reason, note);
+            self.copy(Side::Left, l, Some(r), Reason::Changed, None);
         } else if rc {
             self.skip(&l.rel, format!("Changed on the right only; {} doesn't copy right to left", self.mode.label()));
         } else {
@@ -260,6 +271,7 @@ pub fn plan(pair: &FolderPair, left: &Tree, right: &Tree, snap: &Snapshot) -> Pl
         right,
         snap,
         compare_contents: pair.options.compare_contents,
+        ask: pair.options.on_conflict == ConflictPolicy::Ask,
         ops: vec![],
         skipped: vec![],
     };

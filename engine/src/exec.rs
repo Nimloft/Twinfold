@@ -184,7 +184,7 @@ impl Runner<'_> {
         }
     }
 
-    fn copy(&mut self, src: &Path, root: &Path, rel: &str, expect: Option<Stamp>) -> Result<Outcome, String> {
+    fn copy(&mut self, src: &Path, root: &Path, rel: &str, expect: Option<Stamp>, keep_both: bool) -> Result<Outcome, String> {
         let dst = &abs(root, rel);
         match (fs::metadata(dst), expect) {
             (Ok(md), Some(e)) if md.is_dir() || stamp_of(&md) != e => {
@@ -208,6 +208,10 @@ impl Runner<'_> {
                 let mut perms = fs::metadata(&tmp).map_err(err)?.permissions();
                 perms.set_readonly(true);
                 fs::set_permissions(&tmp, perms).map_err(err)?;
+            }
+            // "Keep both": the version being replaced stays, under a new name.
+            if keep_both && expect.is_some() {
+                fs::copy(dst, conflict_copy_name(dst)).map_err(|e| format!("Couldn't keep the other copy: {e}"))?;
             }
             // Keep the version being replaced, if the pair archives old versions.
             if let (Some(stamp), Some(_)) = (&self.archive, expect) {
@@ -256,9 +260,22 @@ impl Runner<'_> {
             Side::Right => &plan.left_root,
         });
         let dst = abs(&root, &op.rel);
+        let mut keep_both = false;
+        if let Some(c) = &op.conflict {
+            match c.choice {
+                Choice::Undecided => {
+                    return Ok(Outcome::Skipped("Changed on both sides; choose which copy to keep in Twinfold".into()))
+                }
+                Choice::Right if plan.mode != Mode::Synchronize => {
+                    return Ok(Outcome::Skipped("Changed on both sides; you chose to keep the right copy".into()))
+                }
+                Choice::Both => keep_both = true,
+                _ => {}
+            }
+        }
         match op.action {
             Action::Mkdir => fs::create_dir_all(&dst).map(|_| Outcome::Done).map_err(err),
-            Action::Copy => self.copy(&abs(&source_root, &op.rel), &root, &op.rel, op.expect),
+            Action::Copy => self.copy(&abs(&source_root, &op.rel), &root, &op.rel, op.expect, keep_both),
             Action::Rename => {
                 let from = abs(&root, op.from_rel.as_deref().unwrap_or_default());
                 match fs::metadata(&from) {
@@ -288,6 +305,22 @@ impl Runner<'_> {
                 self.discard(&root, &op.rel, true).map(|_| Outcome::Done)
             }
         }
+    }
+}
+
+/// "Report.docx" → "Report (conflict copy 2026-12-15 1405).docx", next to it and unused.
+pub fn conflict_copy_name(path: &Path) -> PathBuf {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let when = chrono::Local::now().format("%Y-%m-%d %H%M");
+    let mut n = 1;
+    loop {
+        let extra = if n == 1 { String::new() } else { format!(" {n}") };
+        let candidate = path.with_file_name(format!("{stem} (conflict copy {when}{extra}){ext}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        n += 1;
     }
 }
 
