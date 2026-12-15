@@ -4,91 +4,42 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-15
+## [1.0.0] - 2026-12-15
 
-### Fixed
-- An automatic update could stop with "Failed to kill Twinfold", leaving a black Twinfold window and the old version installed. The installer now waits for Twinfold to finish closing, Twinfold hides its window before updating, and it never starts two installers at once.
+The first stable release of Twinfold, a modern replacement for Microsoft SyncToy. It brings together everything from the earlier test versions.
 
-## [0.3.0] - 2026-12-15
+### Syncing
+- Synchronize, Echo and Contribute, with rename detection, include and exclude filters, and size and date limits.
+- A preview of every copy, rename and delete before anything happens. Untick any step you don't want.
+- Conflicts: when a file changed on both sides, keep the left copy, the right copy or both, or have Twinfold ask.
+- Fast copies: several files at once, with the copy speed and time left. Pause and resume, and a large copy that's stopped part way carries on from where it got to.
+- Copy files that are in use, such as an open Outlook data file, from a Windows shadow copy of the drive.
+- Backup drives keep working when they come back under a different drive letter.
+- Run a command before or after each sync.
 
-### Added
-- **Import from SyncToy**: Settings → Import from SyncToy finds the folder pairs saved by Microsoft SyncToy 2.x and recreates them. You check each pair's name and action before importing.
-- **Copy files that are in use**, such as an open Outlook data file: Twinfold reads them from a Windows shadow copy of the drive. This needs administrator rights, so Windows asks first, and a run that hits open files offers **Copy files in use as administrator**.
-- **Faster copies**: several files are copied at once (4 by default, adjustable per pair), and the progress shows the copy speed and time left.
-- **Pause and resume** a sync. A large copy that's stopped part way carries on from where it got to next time, instead of starting again.
-- **Backup drives keep working when their letter changes**: a USB drive that comes back as F: instead of E: is recognised by the drive itself, and the pair follows it without losing its sync history. Runs when a drive is plugged in follow it too.
-- **Export and import your settings**: save every folder pair and setting to a file, and import it on another PC. Also `twinfold-cli export` and `twinfold-cli import`.
-- **Size and date limits**: skip files over or under a size, or only sync files changed in the last so many days. Files outside the limits are left alone on both sides and are never deleted because of a limit.
-- **Run a command before or after each sync**, for example to close a program first or run a script afterwards. A failing before-sync command can stop the sync.
+### Keeping your files safe
+- The first run of a pair never deletes anything. Empty or unreadable folders are left alone, files are checked again before being overwritten or deleted, copies are never left half-written, and deleted files go to the Recycle Bin.
+- A run that would delete an unusually large share of a folder asks first. Scheduled and command line runs stop instead.
+- An optional archive of deleted and replaced files, and a Restore tab to put any archived version back or save a copy anywhere.
+- Check a backup's contents byte for byte to catch corruption and failing drives, and copy damaged files again.
 
-### Changed
-- Twinfold checks for updates as soon as it starts and whenever you open its window, so a new version is offered right away instead of only every few hours or after Settings → Check now.
-- A check that fails, such as when Windows starts Twinfold before the network is ready, is retried within minutes instead of hours later.
-
-## [0.2.2] - 2026-12-15
-
-### Added
-- **Restore** tab: browse every archived version of a file and put one back in a click, or save a copy anywhere.
-- **Check backup contents**: compare files byte for byte to catch corruption and failing drives, and re-copy damaged ones.
-- **Conflicts**: when a file changed on both sides, keep the left copy, the right copy or both, or have Twinfold ask.
-- **Overview**: every pair's last successful sync, size, recent runs, content checks and free space on its backup drive.
-- Warnings when a pair hasn't synced for days or a backup drive is nearly full.
+### Running on its own
+- Schedules through Windows Task Scheduler, with options to run only on mains power or with a network connection. Missed runs are explained in plain English, with Repair schedule and Run now.
 - Run a pair when its backup drive is plugged in, or in real time as files change.
+- Notifications when a run fails, stops or is overdue, and warnings when a pair hasn't synced for days or a backup drive is nearly full.
+- Tray icon, close to tray and start with Windows.
 
-### Changed
-- Release notes are shown inside Twinfold instead of opening GitHub.
-- Release notes include the bullet points from each change.
+### Seeing what happened
+- An overview of every pair: last successful sync, size, recent runs, content checks and free space on the backup drive.
+- A History tab for each pair, with 30-day totals, a chart of each run and missed runs.
 
-## [0.2.1] - 2026-12-15
+### Moving in
+- Import your folder pairs from SyncToy.
+- Export and import every pair and setting, to move to another PC.
+- twinfold-cli for scripted runs, previews, export and import.
 
-### Added
-- "What's new" card after Twinfold updates itself.
-- **Check for updates** in the tray menu.
+### Updates
+- Signed automatic updates: Ask me, Update automatically or Don't check. Twinfold checks when it starts and when you open its window, and shows what's new after it updates.
 
-### Changed
-- Releases are built, signed and published by GitHub Actions from start to finish.
-- Release notes list every change since the last release.
-- Shorter README with logo and dark mode screenshots.
-- CI fails on lint warnings.
-
-### Fixed
-- The old copy of Twinfold kept for scheduled tasks is removed once no task uses it.
-
-## [0.2.0] - 2026-12-15
-
-### Added
-- Signed automatic updates from GitHub releases. Settings → Updates offers **Ask me** (a notification plus a one-click Update now card), **Update automatically** (installs when Twinfold is in the tray and nothing is syncing, or on Quit) and **Don't check**.
-- Overdue schedule warnings: Twinfold works out when each schedule should have run and explains problems with the scheduled task in plain English, with **Repair schedule** and **Run now**. `twinfold-cli list` flags missed runs too.
-- **History** tab for each pair: 30-day totals, a chart per run, missed runs and a run list.
-- Mass-delete guard: a run that would delete an unusually large share of a folder (by default 25%, at least 50 files) asks first; scheduled and command line runs stop instead (`--allow-mass-delete` overrides).
-- Exclude presets for build and dependency folders and temporary files.
-- Optional archive of deleted and replaced files in `_Twinfold_Archive`, pruned by age.
-- Windows notifications for failed, stopped or overdue scheduled runs.
-- Schedule conditions: only on AC power, only with a network connection.
-
-### Fixed
-- Scheduled runs no longer stop silently when the folder Twinfold was built in is deleted: schedules run a stable copy instead.
-
-### Security
-- Updates are verified against Twinfold's signing key, and an installer announced under a different version than it was signed for is rejected.
-- Installing an update waits while any pair is syncing.
-
-## [0.1.0] - 2026-11-14
-
-First version: a modern replacement for Microsoft SyncToy.
-
-### Added
-- Sync engine with **Synchronize**, **Echo** and **Contribute** modes, rename detection, include and exclude filters, and per-pair sync history.
-- Safety checks: the first run never deletes, empty folders and unreadable folders are left alone, files are re-checked before being overwritten or deleted, copies are atomic, deletes go to the Recycle Bin, and a pair can't run twice at once.
-- Desktop app with a preview of every step, per-step selection, progress and reports.
-- Tray icon, close to tray, start with Windows, single instance.
-- Per-pair schedules through Windows Task Scheduler.
-- `twinfold-cli` for scripted runs.
-
-[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v0.3.1...HEAD
-[0.3.1]: https://github.com/minimalhandle/Twinfold/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/minimalhandle/Twinfold/compare/v0.2.2...v0.3.0
-[0.2.2]: https://github.com/minimalhandle/Twinfold/compare/v0.2.1...v0.2.2
-[0.2.1]: https://github.com/minimalhandle/Twinfold/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/minimalhandle/Twinfold/releases/tag/v0.2.0
-[0.1.0]: https://github.com/minimalhandle/Twinfold/commit/e3fb145
+[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/minimalhandle/Twinfold/releases/tag/v1.0.0

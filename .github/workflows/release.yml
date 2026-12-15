@@ -107,17 +107,24 @@ jobs:
         run: cargo test -p twinfold-engine -p twinfold-cli
 
       - name: Release notes
-        # One line per commit since the last release, plus any "- " bullet points in its
-        # description. GitHub's own generated notes only list pull requests, and changes
-        # here go straight to main.
+        # The version's section of CHANGELOG.md, if it has one. Otherwise one line per
+        # commit since the last release, plus any "- " bullet points in its description.
+        # app-notes.md (shown inside Twinfold) is the same in plain text.
         run: |
+          v="${{ steps.version.outputs.version }}"
           prev="${{ steps.version.outputs.previous }}"
-          range=HEAD; [ -n "$prev" ] && range="$prev..HEAD"
-          git log "$range" --no-merges --reverse --format='@@%s%n%b' | sed -n -e 's/^@@/- /p;t' -e 's/^[-*] /  - /p' > app-notes.md
-          [ -s app-notes.md ] || echo "- Maintenance release" > app-notes.md
-          cp app-notes.md notes.md
-          [ -n "$prev" ] && printf '\n**Full changelog:** https://github.com/%s/compare/%s...v%s\n' \
-            "$GITHUB_REPOSITORY" "$prev" "${{ steps.version.outputs.version }}" >> notes.md
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 { f = 1; next } /^## \[/ { f = 0 } f' CHANGELOG.md \
+            | sed -e '/^\[[^]]*\]: /d' | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+          if [ -s notes.md ]; then
+            sed -e 's/^### //' -e 's/\*\*//g' -e 's/`//g' notes.md > app-notes.md
+          else
+            range=HEAD; [ -n "$prev" ] && range="$prev..HEAD"
+            git log "$range" --no-merges --reverse --format='@@%s%n%b' | sed -n -e 's/^@@/- /p;t' -e 's/^[-*] /  - /p' > app-notes.md
+            [ -s app-notes.md ] || echo "- Maintenance release" > app-notes.md
+            cp app-notes.md notes.md
+            [ -n "$prev" ] && printf '\n**Full changelog:** https://github.com/%s/compare/%s...v%s\n' \
+              "$GITHUB_REPOSITORY" "$prev" "$v" >> notes.md
+          fi
           cat notes.md
 
       - name: Signing key
