@@ -107,10 +107,16 @@ jobs:
         run: cargo test -p twinfold-engine -p twinfold-cli
 
       - name: Release notes
+        # One line per commit since the last release. GitHub's own generated notes only
+        # list pull requests, and changes here go straight to main.
         run: |
-          args=(-f "tag_name=v${{ steps.version.outputs.version }}" -f "target_commitish=$GITHUB_SHA")
-          [ -n "${{ steps.version.outputs.previous }}" ] && args+=(-f "previous_tag_name=${{ steps.version.outputs.previous }}")
-          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${args[@]}" --jq .body > notes.md
+          prev="${{ steps.version.outputs.previous }}"
+          range=HEAD; [ -n "$prev" ] && range="$prev..HEAD"
+          git log "$range" --no-merges --reverse --format='- %s' > app-notes.md
+          [ -s app-notes.md ] || echo "- Maintenance release" > app-notes.md
+          cp app-notes.md notes.md
+          [ -n "$prev" ] && printf '\n**Full changelog:** https://github.com/%s/compare/%s...v%s\n' \
+            "$GITHUB_REPOSITORY" "$prev" "${{ steps.version.outputs.version }}" >> notes.md
           cat notes.md
 
       - name: Signing key
@@ -135,7 +141,7 @@ jobs:
           fi
 
       - name: Build and sign
-        run: npm run package -- --notes notes.md
+        run: npm run package -- --notes app-notes.md
 
       - name: Keep the files (dry run)
         if: env.DRY_RUN == 'true'
