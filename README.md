@@ -73,11 +73,28 @@ Safeguards:
 
 ## Releasing
 
-1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and the three `Cargo.toml` files, then commit.
-2. Build the release, in either of these ways:
-   - **GitHub Actions:** push a tag such as `v0.2.1`. `.github/workflows/release.yml` tests, builds and signs, then creates a **draft** release with the installer and `latest.json`. It needs the repository secret `TAURI_SIGNING_PRIVATE_KEY`, set to the contents of the private key.
-   - **Locally:** `npm run package` (optionally `-- --notes notes.md`) signs with `%USERPROFILE%\.tauri\twinfold.key` and writes `latest.json` next to the installer in `target\release\bundle\nsis`. Upload the setup .exe, its `.sig` and `latest.json` to a release tagged `v<version>`.
-3. **Publish** the release. Installed copies look at `releases/latest/download/latest.json`, so drafts and pre-releases are ignored.
+GitHub Actions does all of it. Push your changes to `main`, then start the **Release** workflow, either from the Actions tab (Release → Run workflow) or with:
+
+```
+gh workflow run release.yml -f bump=patch     # or minor / major, or -f version=1.0.0
+```
+
+`.github/workflows/release.yml` then:
+
+1. works out the next version from the newest `v*` tag
+2. runs the tests
+3. builds and signs the installer
+4. writes release notes from the commits since the last release
+5. tags the commit and **publishes** the release with the installer, its `.sig` and `latest.json`
+6. checks that the updater's `latest.json` now announces the new version
+
+Installed copies pick the update up on their next check (Settings → Updates).
+
+- **Version numbers:** the workflow sets the version only in its own checkout and never commits. Git tags record what was released; the version in the files is just the starting point.
+- **Other ways to start it:** pushing a tag such as `v0.2.1` releases that commit as that version. `-f dry_run=true` does everything except publishing and keeps the files as a workflow artifact.
+- **CI:** `.github/workflows/ci.yml` tests every push to `main` and every pull request.
+- **One-time setup:** the repository secret `TAURI_SIGNING_PRIVATE_KEY` holds the contents of the private key. Set it with `Get-Content "$env:USERPROFILE\.tauri\twinfold.key" -Raw | gh secret set TAURI_SIGNING_PRIVATE_KEY --repo minimalhandle/Twinfold`.
+- **Building locally:** `npm run package` builds the same files on your PC, in `target\release\bundle\nsis`.
 
 The updater's public key is in `tauri.conf.json`. **Back up the private key** (`%USERPROFILE%\.tauri\twinfold.key`). If it's lost, installed copies can't verify new releases, and everyone has to reinstall by hand.
 

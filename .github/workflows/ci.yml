@@ -1,0 +1,44 @@
+# Tests every push to main and every pull request: engine and CLI tests, a lint pass,
+# and a build of the desktop app, so a release never starts from broken code.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: swatinem/rust-cache@v2
+
+      - run: npm ci
+
+      - name: Tests
+        run: cargo test -p twinfold-engine -p twinfold-cli
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets
+
+      - name: Build the app
+        run: cargo build -p twinfold-app
+
+      - name: Check the front end parses
+        run: node --check src/app.js && node --check src/mock.js

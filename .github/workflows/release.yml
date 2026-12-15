@@ -1,27 +1,93 @@
-# Builds and publishes a release when a version tag is pushed:
+# Releases Twinfold, start to finish, with nothing to do by hand:
+#   works out the next version, runs the tests, builds and signs the installer, writes
+#   latest.json for the in-app updater, tags the commit and publishes the release.
+#   Installed copies pick the update up from there.
 #
-#   git tag v0.2.0 && git push origin v0.2.0
+# Start it from the Actions tab (Release → Run workflow), or:
+#   gh workflow run release.yml -f bump=patch          # 0.2.0 → 0.2.1
+#   gh workflow run release.yml -f bump=minor          # 0.2.0 → 0.3.0
+#   gh workflow run release.yml -f version=1.0.0       # exact version
+#   gh workflow run release.yml -f dry_run=true        # everything except publishing
+# Pushing a tag such as v0.2.1 also releases that commit as that version.
 #
-# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY: the contents of the private key
-# made with `npx tauri signer generate` (its public half is in src-tauri/tauri.conf.json).
-# If the key has a password, also set TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# The version comes from the newest v* tag, not from the files: the workflow sets it in
+# its own checkout and never commits, so the repo's history stays yours alone.
 #
-# The release is created as a draft with the signed installer and latest.json attached.
-# Publish it on GitHub to make it the update that installed copies of Twinfold pick up.
+# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (the contents of
+# %USERPROFILE%\.tauri\twinfold.key), plus TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key
+# has one. A dry run without the secret signs with a throwaway key instead.
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to increase
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version instead (e.g. 1.0.0). Leave empty to use bump.
+        type: string
+        default: ''
+      dry_run:
+        description: Build everything but don't publish (files are kept as a workflow artifact)
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
 permissions:
   contents: write
 
+# One release at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        id: version
+        run: |
+          prev=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n1)
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            next="${GITHUB_REF_NAME#v}"
+            prev=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -n1)
+          elif [ -n "${{ inputs.version }}" ]; then
+            next="${{ inputs.version }}"
+            next="${next#v}"
+          else
+            base="${prev#v}"
+            [ -n "$base" ] || base=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            IFS=. read -r major minor patch <<< "$base"
+            case "${{ inputs.bump }}" in
+              major) next="$((major + 1)).0.0" ;;
+              minor) next="$major.$((minor + 1)).0" ;;
+              *)     next="$major.$minor.$((patch + 1))" ;;
+            esac
+          fi
+          if ! [[ "$next" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$next' isn't a version like 1.2.3"; exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" != "push" ] && git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
+            echo "::error::v$next already exists"; exit 1
+          fi
+          echo "Releasing $next (previous: ${prev:-none})"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "previous=$prev" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
@@ -34,23 +100,73 @@ jobs:
 
       - run: npm ci
 
-      - name: Engine tests
-        run: cargo test -p twinfold-engine
+      - name: Set the version in this checkout
+        run: node scripts/set-version.mjs "${{ steps.version.outputs.version }}"
 
-      - name: Check the tag matches the app version
-        shell: bash
+      - name: Tests
+        run: cargo test -p twinfold-engine -p twinfold-cli
+
+      - name: Release notes
         run: |
-          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match version $v"; exit 1; }
+          args=(-f "tag_name=v${{ steps.version.outputs.version }}" -f "target_commitish=$GITHUB_SHA")
+          [ -n "${{ steps.version.outputs.previous }}" ] && args+=(-f "previous_tag_name=${{ steps.version.outputs.previous }}")
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${args[@]}" --jq .body > notes.md
+          cat notes.md
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Signing key
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEY" ]; then
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<__KEY__"; echo "$KEY"; echo "__KEY__"
+              echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          elif [ "$DRY_RUN" = "true" ]; then
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: signing this dry run with a throwaway key. Installed copies would reject it."
+            npx tauri signer generate --ci -p "" -w "$RUNNER_TEMP/throwaway.key" > /dev/null
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<__KEY__"; cat "$RUNNER_TEMP/throwaway.key"; echo; echo "__KEY__"
+              echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD="
+            } >> "$GITHUB_ENV"
+          else
+            echo "::error::Add the repository secret TAURI_SIGNING_PRIVATE_KEY (see README → Releasing)."; exit 1
+          fi
+
+      - name: Build and sign
+        run: npm run package -- --notes notes.md
+
+      - name: Keep the files (dry run)
+        if: env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Twinfold ${{ github.ref_name }}
-          releaseBody: See the README for what Twinfold does. Installed copies update themselves from this release once it's published.
-          releaseDraft: true
-          includeUpdaterJson: true
+          name: twinfold-${{ steps.version.outputs.version }}
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+            target/release/bundle/nsis/latest.json
+
+      - name: Publish the release
+        if: env.DRY_RUN != 'true'
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          dir=target/release/bundle/nsis
+          gh release create "v$v" \
+            --target "$GITHUB_SHA" \
+            --title "Twinfold v$v" \
+            --notes-file notes.md \
+            --latest \
+            "$dir/Twinfold_${v}_x64-setup.exe" "$dir/Twinfold_${v}_x64-setup.exe.sig" "$dir/latest.json"
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/v$v" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the updater can see it
+        if: env.DRY_RUN != 'true'
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          for i in 1 2 3 4 5 6; do
+            got=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" | node -p "JSON.parse(require('fs').readFileSync(0)).version" || true)
+            [ "$got" = "$v" ] && { echo "latest.json now announces $v"; exit 0; }
+            sleep 10
+          done
+          echo "::error::latest.json announces '$got', expected $v"; exit 1
