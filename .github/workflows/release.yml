@@ -107,12 +107,13 @@ jobs:
         run: cargo test -p twinfold-engine -p twinfold-cli
 
       - name: Release notes
-        # One line per commit since the last release. GitHub's own generated notes only
-        # list pull requests, and changes here go straight to main.
+        # One line per commit since the last release, plus any "- " bullet points in its
+        # description. GitHub's own generated notes only list pull requests, and changes
+        # here go straight to main.
         run: |
           prev="${{ steps.version.outputs.previous }}"
           range=HEAD; [ -n "$prev" ] && range="$prev..HEAD"
-          git log "$range" --no-merges --reverse --format='- %s' > app-notes.md
+          git log "$range" --no-merges --reverse --format='@@%s%n%b' | sed -n -e 's/^@@/- /p;t' -e 's/^[-*] /  - /p' > app-notes.md
           [ -s app-notes.md ] || echo "- Maintenance release" > app-notes.md
           cp app-notes.md notes.md
           [ -n "$prev" ] && printf '\n**Full changelog:** https://github.com/%s/compare/%s...v%s\n' \
