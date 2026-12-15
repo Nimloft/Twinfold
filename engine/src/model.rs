@@ -197,6 +197,20 @@ pub struct AppSettings {
     pub notify_problems: bool,
     /// Show a Windows notification after every scheduled run, even successful ones.
     pub notify_success: bool,
+    /// What to do about new versions of Twinfold.
+    pub updates: UpdateMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Download in the background and install when Twinfold isn't in use.
+    Auto,
+    /// Check, and offer a one-click update.
+    #[default]
+    Ask,
+    /// Never check by itself.
+    Off,
 }
 
 impl Default for AppSettings {
@@ -207,6 +221,7 @@ impl Default for AppSettings {
             task_exe: String::new(),
             notify_problems: true,
             notify_success: false,
+            updates: UpdateMode::Ask,
         }
     }
 }

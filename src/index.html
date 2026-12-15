@@ -19,6 +19,7 @@
       </button>
       <nav id="pairList" class="pair-list" aria-label="Folder pairs"></nav>
       <div class="sidebar-foot">
+        <div id="updateCard" class="update-card" hidden></div>
         <button id="runAll" class="btn block" type="button">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>
           Run all active pairs
@@ -202,6 +203,13 @@
         </label>
         <p class="hint"><button class="link-btn" type="button" id="testNotify" style="padding:0">Send a test notification</button></p>
         <p class="hint" id="schedulerInfo"></p>
+        <h3 class="opt-head">Updates</h3>
+        <div class="radio-list">
+          <label><input type="radio" name="updates" value="auto"> <span><b>Update automatically</b><small>Downloads in the background and installs when Twinfold is closed to the notification area and nothing is syncing, or when you quit it.</small></span></label>
+          <label><input type="radio" name="updates" value="ask"> <span><b>Ask me</b><small>Checks every few hours and offers a one-click update.</small></span></label>
+          <label><input type="radio" name="updates" value="off"> <span><b>Don't check</b><small>Only when you press Check now.</small></span></label>
+        </div>
+        <p class="hint update-line"><span id="versionInfo"></span> <button class="link-btn" type="button" id="checkUpdates" style="padding:0">Check now</button></p>
         <p id="settingsError" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="sheet-foot">

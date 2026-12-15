@@ -1,0 +1,56 @@
+# Builds and publishes a release when a version tag is pushed:
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY: the contents of the private key
+# made with `npx tauri signer generate` (its public half is in src-tauri/tauri.conf.json).
+# If the key has a password, also set TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+#
+# The release is created as a draft with the signed installer and latest.json attached.
+# Publish it on GitHub to make it the update that installed copies of Twinfold pick up.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - run: npm ci
+
+      - name: Engine tests
+        run: cargo test -p twinfold-engine
+
+      - name: Check the tag matches the app version
+        shell: bash
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match version $v"; exit 1; }
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Twinfold ${{ github.ref_name }}
+          releaseBody: See the README for what Twinfold does. Installed copies update themselves from this release once it's published.
+          releaseDraft: true
+          includeUpdaterJson: true

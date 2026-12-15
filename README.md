@@ -56,6 +56,31 @@ Each pair has a **History** tab. It shows run counts for the last 30 days, a bar
   - `--run-all` syncs every active pair with no window and exits.
 - **Only one copy runs at a time.** Launching it again brings the open window forward, and a pair that's already syncing (for example a scheduled run) can't be started twice.
 
+## Updates
+
+**Settings → Updates** has three choices:
+
+- **Ask me** (default): Twinfold checks GitHub every few hours. When a new version is out, a card in the sidebar (and a notification) offers **Update now**.
+- **Update automatically:** Twinfold also downloads new versions in the background. It installs them when the window is closed to the notification area and nothing is syncing, or when you quit from the tray.
+- **Don't check:** Twinfold only checks when you press **Check now**.
+
+Safeguards:
+
+- An update never interrupts a sync, including a scheduled run in another process.
+- Every update is signed. Twinfold refuses a download that isn't signed with the project's key, or that claims a different version than it was signed for.
+- Updating restarts Twinfold and keeps your folder pairs, schedules and history.
+- A copy running from a build folder checks for updates but never installs them.
+
+## Releasing
+
+1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and the three `Cargo.toml` files, then commit.
+2. Build the release, in either of these ways:
+   - **GitHub Actions:** push a tag such as `v0.2.1`. `.github/workflows/release.yml` tests, builds and signs, then creates a **draft** release with the installer and `latest.json`. It needs the repository secret `TAURI_SIGNING_PRIVATE_KEY`, set to the contents of the private key.
+   - **Locally:** `npm run package` (optionally `-- --notes notes.md`) signs with `%USERPROFILE%\.tauri\twinfold.key` and writes `latest.json` next to the installer in `target\release\bundle\nsis`. Upload the setup .exe, its `.sig` and `latest.json` to a release tagged `v<version>`.
+3. **Publish** the release. Installed copies look at `releases/latest/download/latest.json`, so drafts and pre-releases are ignored.
+
+The updater's public key is in `tauri.conf.json`. **Back up the private key** (`%USERPROFILE%\.tauri\twinfold.key`). If it's lost, installed copies can't verify new releases, and everyone has to reinstall by hand.
+
 ## Command line
 
 ```
@@ -77,7 +102,7 @@ npm install
 npm test          # engine tests
 npm run dev       # run the app
 npm run build     # release exe, no installer → target\release\Twinfold.exe
-npm run package   # NSIS installer
+npm run package   # signed NSIS installer + latest.json (see Releasing)
 node scripts/serve.mjs   # UI only, in a browser, with a mock backend
 cargo test -p twinfold-app   # registers and removes real test tasks in Task Scheduler
 ```

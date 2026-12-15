@@ -1,0 +1,307 @@
+//! Keeping Twinfold itself up to date.
+//!
+//! Releases on GitHub carry a `latest.json` manifest and a setup.exe signed with the
+//! project's updater key; the public half is in tauri.conf.json, so a download that
+//! wasn't signed with that key (or that claims a different version than it was signed
+//! for) is never installed.
+//!
+//! Settings → Updates picks the behaviour:
+//! - Ask (default): check every few hours and offer a one-click update.
+//! - Automatic: also download in the background and install when Twinfold isn't in use
+//!   (window hidden, nothing syncing), or when quitting from the tray.
+//! - Off: only when you press "Check for updates".
+//!
+//! Installing never interrupts a sync: it waits while any pair is syncing, including a
+//! scheduled run in another process. A copy running from a build folder checks but never
+//! installs, since the installer would update the installed copy instead.
+
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_updater::{Update, UpdaterExt};
+use twinfold_engine::UpdateMode;
+
+#[derive(Default)]
+pub struct UpdateState {
+    /// The newest release found, if it's newer than this one.
+    found: Mutex<Option<Update>>,
+    /// Its verified installer, once downloaded.
+    bytes: Mutex<Option<Vec<u8>>>,
+    busy: AtomicBool,
+    last_checked: Mutex<Option<String>>,
+    last_error: Mutex<Option<String>>,
+    /// Versions already announced with a notification.
+    announced: Mutex<Option<String>>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Available {
+    version: String,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct UpdateStatus {
+    current: String,
+    available: Option<Available>,
+    downloaded: bool,
+    /// Why this copy can't install updates itself, if it can't.
+    cannot_install: Option<String>,
+    last_checked: Option<String>,
+    error: Option<String>,
+    working: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadProgress {
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+fn ups(app: &AppHandle) -> tauri::State<'_, UpdateState> {
+    app.state::<UpdateState>()
+}
+
+fn cannot_install() -> Option<String> {
+    if crate::is_build_output(&crate::exe_path()) {
+        return Some(
+            "This copy of Twinfold runs from a build folder, so it can't update itself. \
+             Install Twinfold with the installer to get updates."
+                .into(),
+        );
+    }
+    None
+}
+
+pub fn status(app: &AppHandle) -> UpdateStatus {
+    let s = ups(app);
+    let found = s.found.lock().unwrap().clone();
+    let downloaded = s.bytes.lock().unwrap().is_some();
+    let status = UpdateStatus {
+        current: app.package_info().version.to_string(),
+        available: found.map(|u| Available {
+            version: u.version.clone(),
+            notes: u.body.clone().filter(|b| !b.trim().is_empty()),
+            date: u.date.map(|d| d.to_string()),
+        }),
+        downloaded,
+        cannot_install: cannot_install(),
+        last_checked: s.last_checked.lock().unwrap().clone(),
+        error: s.last_error.lock().unwrap().clone(),
+        working: s.busy.load(Ordering::SeqCst),
+    };
+    status
+}
+
+fn publish(app: &AppHandle) {
+    let _ = app.emit("update-status", status(app));
+}
+
+fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    #[allow(unused_mut)]
+    let mut builder = app.updater_builder().timeout(Duration::from_secs(60));
+    // Debug builds can be pointed at a local test server.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("TWINFOLD_UPDATE_URL") {
+        let url = url.parse().map_err(|e| format!("Bad TWINFOLD_UPDATE_URL: {e}"))?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Asks the release server for a newer version.
+pub async fn check(app: &AppHandle) -> Result<(), String> {
+    let s = ups(app);
+    if s.busy.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    publish(app);
+    let result = async { updater(app)?.check().await.map_err(|e| e.to_string()) }.await;
+    *s.last_checked.lock().unwrap() = Some(chrono::Local::now().to_rfc3339());
+    let outcome = match result {
+        Ok(found) => {
+            let mut slot = s.found.lock().unwrap();
+            let changed = slot.as_ref().map(|u| &u.version) != found.as_ref().map(|u| &u.version);
+            if changed {
+                *s.bytes.lock().unwrap() = None;
+            }
+            *slot = found;
+            *s.last_error.lock().unwrap() = None;
+            Ok(())
+        }
+        Err(e) => {
+            *s.last_error.lock().unwrap() = Some(format!("Couldn't check for updates: {e}"));
+            Err(e)
+        }
+    };
+    s.busy.store(false, Ordering::SeqCst);
+    publish(app);
+    outcome
+}
+
+/// Downloads (and verifies) the update found by `check`, if not done already.
+async fn download(app: &AppHandle) -> Result<(), String> {
+    let s = ups(app);
+    if s.bytes.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let Some(update) = s.found.lock().unwrap().clone() else {
+        return Err("There's no update to download.".into());
+    };
+    if s.busy.swap(true, Ordering::SeqCst) {
+        return Err("Already checking or downloading.".into());
+    }
+    publish(app);
+    let emitter = app.clone();
+    let mut done: u64 = 0;
+    let result = update
+        .download(
+            |chunk, total| {
+                done += chunk as u64;
+                let _ = emitter.emit("update-progress", DownloadProgress { downloaded: done, total });
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Couldn't download Twinfold {}: {e}", update.version));
+    s.busy.store(false, Ordering::SeqCst);
+    let store = &app.state::<crate::AppState>().store;
+    match result {
+        Ok(bytes) => {
+            store.log_line(&format!("Twinfold update: downloaded and verified {} ({} bytes)", update.version, bytes.len()));
+            *s.bytes.lock().unwrap() = Some(bytes);
+            *s.last_error.lock().unwrap() = None;
+            publish(app);
+            Ok(())
+        }
+        Err(e) => {
+            store.log_line(&format!("Twinfold update: {e}"));
+            *s.last_error.lock().unwrap() = Some(e.clone());
+            publish(app);
+            Err(e)
+        }
+    }
+}
+
+/// Why installing right now would interrupt something, if it would.
+fn not_now(app: &AppHandle) -> Option<String> {
+    if let Some(why) = cannot_install() {
+        return Some(why);
+    }
+    let st = app.state::<crate::AppState>();
+    if st.busy.load(Ordering::SeqCst) || st.store.any_pair_syncing() {
+        return Some("A sync is running. Twinfold will update when it finishes.".into());
+    }
+    None
+}
+
+/// Runs the installer, which closes Twinfold, updates it and starts it again.
+fn install_now(app: &AppHandle) -> Result<(), String> {
+    if let Some(why) = not_now(app) {
+        return Err(why);
+    }
+    let s = ups(app);
+    let update = s.found.lock().unwrap().clone().ok_or("There's no update to install.")?;
+    let bytes = s.bytes.lock().unwrap().clone().ok_or("The update hasn't been downloaded yet.")?;
+    let store = &app.state::<crate::AppState>().store;
+    store.log_line(&format!("Twinfold update: installing {} (was {})", update.version, update.current_version));
+    // On Windows this starts the installer and exits; it only returns on failure.
+    update.install(bytes).map_err(|e| {
+        let msg = format!("Couldn't install Twinfold {}: {e}", update.version);
+        store.log_line(&format!("Twinfold update: {msg}"));
+        msg
+    })
+}
+
+/// "Update now": download if needed, then install.
+pub async fn update_now(app: &AppHandle) -> Result<(), String> {
+    if let Some(why) = not_now(app) {
+        return Err(why);
+    }
+    download(app).await?;
+    install_now(app)
+}
+
+/// Installs a downloaded update on the way out (tray → Quit) in automatic mode.
+pub fn install_on_quit(app: &AppHandle) {
+    let settings = app.state::<crate::AppState>().store.load_settings();
+    if settings.updates == UpdateMode::Auto && ups(app).bytes.lock().unwrap().is_some() {
+        if let Err(e) = install_now(app) {
+            app.state::<crate::AppState>().store.log_line(&format!("Twinfold update: not installed on quit: {e}"));
+        }
+    }
+}
+
+fn window_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// Checks every few hours while Twinfold runs; in automatic mode, downloads and
+/// installs at a quiet moment.
+pub fn start_background(app: AppHandle) {
+    use tauri::async_runtime::block_on;
+    std::thread::spawn(move || {
+        const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+        const TICK: Duration = Duration::from_secs(10 * 60);
+        std::thread::sleep(Duration::from_secs(15));
+        let mut since_check = CHECK_EVERY;
+        loop {
+            let mode = app.state::<crate::AppState>().store.load_settings().updates;
+            if mode != UpdateMode::Off && since_check >= CHECK_EVERY {
+                since_check = Duration::ZERO;
+                let _ = block_on(check(&app));
+                announce(&app, mode);
+            }
+            let found = ups(&app).found.lock().unwrap().is_some();
+            if mode == UpdateMode::Auto && found && block_on(download(&app)).is_ok() {
+                // Install only at a quiet moment: window closed to the tray, nothing syncing.
+                if !window_visible(&app) && not_now(&app).is_none() {
+                    let _ = install_now(&app);
+                }
+            }
+            std::thread::sleep(TICK);
+            since_check += TICK;
+        }
+    });
+}
+
+/// A notification the first time a new version is seen (Ask mode, or a copy that
+/// can't install it itself).
+fn announce(app: &AppHandle, mode: UpdateMode) {
+    let s = ups(app);
+    let Some(version) = s.found.lock().unwrap().as_ref().map(|u| u.version.clone()) else { return };
+    let mut seen = s.announced.lock().unwrap();
+    if seen.as_deref() == Some(version.as_str()) {
+        return;
+    }
+    *seen = Some(version.clone());
+    app.state::<crate::AppState>().store.log_line(&format!("Twinfold update: {version} is available"));
+    if mode == UpdateMode::Ask || cannot_install().is_some() {
+        crate::notify::show(
+            &format!("Twinfold {version} is available"),
+            "Open Twinfold and choose Update now. It takes a few seconds and keeps your folder pairs.",
+        );
+    }
+}
+
+// ---------- commands ----------
+
+#[tauri::command]
+pub fn update_status(app: AppHandle) -> UpdateStatus {
+    status(&app)
+}
+
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<UpdateStatus, String> {
+    check(&app).await?;
+    Ok(status(&app))
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    update_now(&app).await
+}

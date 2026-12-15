@@ -341,3 +341,18 @@ tr.missed-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .inline-field[hidden] { display: none; }
 .inline-field input { width: 72px; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
 #schedulerInfo code { word-break: break-all; }
+
+/* ---------- updates ---------- */
+.update-card { width: 100%; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
+.update-card[hidden] { display: none; }
+.update-card b { font-size: 13px; }
+.update-card small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.update-card summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.update-card .notes { white-space: pre-wrap; font-size: 12px; max-height: 140px; overflow: auto; margin-top: 4px; }
+.update-actions { display: flex; align-items: center; gap: 8px; }
+.update-actions .btn { height: 30px; padding: 0 12px; font-size: 13px; }
+.radio-list { display: flex; flex-direction: column; gap: 4px; }
+.radio-list label { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+.radio-list input { margin-top: 3px; }
+.radio-list b { display: block; font-weight: 600; }
+.radio-list small { color: var(--muted); font-size: 12.5px; }

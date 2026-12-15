@@ -277,6 +277,22 @@ impl Store {
         }
     }
 
+    /// Appends a timestamped line to the log (app events such as updates).
+    pub fn log_line(&self, text: &str) {
+        let path = self.log_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{}] {text}", chrono::Local::now().to_rfc3339());
+        }
+    }
+
+    /// True if any pair is syncing right now, in this or any other process.
+    pub fn any_pair_syncing(&self) -> bool {
+        self.load_pairs().unwrap_or_default().iter().any(|p| self.lock_pair(&p.id).is_err())
+    }
+
     /// Saves the result on the pair, adds it to the pair's run history and appends it to
     /// the log. `trigger` says what started the run: "app", "schedule" or "cli".
     pub fn record_run(&self, report: &RunReport, trigger: &str) -> Result<(), String> {

@@ -9,6 +9,7 @@
 
 mod notify;
 mod schedule;
+mod updater;
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -365,6 +366,7 @@ fn save_settings(app: AppHandle, settings: eng::AppSettings) -> Result<eng::AppS
     next.start_with_windows = settings.start_with_windows;
     next.notify_problems = settings.notify_problems;
     next.notify_success = settings.notify_success;
+    next.updates = settings.updates;
     set_start_with_windows(next.start_with_windows)?;
     st.store.save_settings(&next)?;
     st.close_to_tray.store(next.close_to_tray, Ordering::SeqCst);
@@ -595,6 +597,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                     while st.busy.load(Ordering::SeqCst) && Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(100));
                     }
+                    // Automatic updates: a downloaded update installs now (it exits for us).
+                    updater::install_on_quit(&app);
                     app.exit(0);
                 });
             }
@@ -626,6 +630,8 @@ fn main() {
         // A second launch just brings the existing window forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateState::default())
         .manage(AppState {
             store: store.clone(),
             plans: Mutex::new(HashMap::new()),
@@ -640,6 +646,7 @@ fn main() {
             if !start_hidden {
                 show_main(app.handle());
             }
+            updater::start_background(app.handle().clone());
             // Re-point tasks if Twinfold moved, then keep an eye on schedules for as long
             // as the app (or its tray icon) is running.
             let handle = app.handle().clone();
@@ -678,7 +685,10 @@ fn main() {
             repair_schedule,
             get_history,
             scheduler_info,
-            test_notification
+            test_notification,
+            updater::update_status,
+            updater::check_for_update,
+            updater::install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Twinfold");

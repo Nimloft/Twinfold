@@ -51,6 +51,8 @@
     p1: { pair_id: 'p1', pair_name: 'Photos backup', overdue: { missed: 7, first_missed: missedDays[3], last_missed: missedDays.at(-1) },
       problem: 'The scheduled task starts C:\\Users\\you\\Projects\\Twinfold\\target\\release\\Twinfold.exe, which doesn\'t exist any more, so Windows can\'t run it.', repairable: true },
   };
+  const updates = { current: '0.2.0', available: { version: '0.2.1', notes: '- Faster scanning of large folders\n- Fixes a crash when a drive is removed mid-sync', date: null },
+    downloaded: false, cannot_install: null, last_checked: iso(3600e3), error: null, working: false };
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let cancelled = false;
@@ -72,6 +74,14 @@
     get_history: ({ id }) => (id === 'p1' ? { entries: structuredClone(history), missed: missedDays } : { entries: [], missed: [] }),
     scheduler_info: () => ({ task_exe: 'C:\\Users\\you\\AppData\\Local\\Twinfold\\scheduled\\Twinfold.exe', from_build_folder: true }),
     test_notification: () => {},
+    update_status: () => ({ ...updates }),
+    check_for_update: async () => { await wait(400); updates.last_checked = new Date().toISOString(); return { ...updates }; },
+    install_update: async () => {
+      updates.working = true;
+      for (let d = 0; d <= 6_000_000; d += 750_000) { emit('update-progress', { downloaded: d, total: 6_000_000 }); await wait(150); }
+      updates.working = false;
+      throw 'Mock: the real app would close here and the installer would update it.';
+    },
     delete_pair: ({ id }) => { pairs = pairs.filter((p) => p.id !== id); },
     reset_history: () => {},
     open_folder: () => {},

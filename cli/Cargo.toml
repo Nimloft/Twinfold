@@ -1,6 +1,6 @@
 [package]
 name = "twinfold-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run Twinfold folder pairs from a script or Task Scheduler"
 edition = "2021"
 license = "MIT"

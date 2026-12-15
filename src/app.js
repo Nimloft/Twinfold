@@ -755,6 +755,8 @@ $('#openSettings').addEventListener('click', async () => {
     settingsForm.start_with_windows.checked = !!s.start_with_windows;
     settingsForm.notify_problems.checked = s.notify_problems !== false;
     settingsForm.notify_success.checked = !!s.notify_success;
+    settingsForm.updates.value = s.updates || 'ask';
+    renderVersionInfo();
     const info = await api.invoke('scheduler_info');
     $('#schedulerInfo').innerHTML = `Scheduled tasks run <code>${esc(info.task_exe)}</code>.${info.from_build_folder ? ' This copy of Twinfold runs from a build folder, so the tasks use a separate copy of it that cleaning or rebuilding the project can\'t delete.' : ''}`;
   } catch (e) {
@@ -773,6 +775,7 @@ settingsForm.addEventListener('submit', async (e) => {
         start_with_windows: settingsForm.start_with_windows.checked,
         notify_problems: settingsForm.notify_problems.checked,
         notify_success: settingsForm.notify_success.checked,
+        updates: settingsForm.updates.value,
       },
     });
     $('#settingsDialog').close();
@@ -782,6 +785,81 @@ settingsForm.addEventListener('submit', async (e) => {
     $('#settingsError').hidden = false;
   }
 });
+
+// ---------- updates ----------
+let updateStatus = null;
+let updateProgress = null;   // { downloaded, total } while downloading
+let updateDismissed = '';    // version hidden with "Later" this session
+
+function renderUpdateCard() {
+  const card = $('#updateCard');
+  const u = updateStatus;
+  const a = u?.available;
+  if (!a || updateDismissed === a.version) { card.hidden = true; return; }
+  card.hidden = false;
+  const pct = updateProgress?.total ? Math.round((updateProgress.downloaded / updateProgress.total) * 100) : null;
+  const notes = a.notes ? `<details><summary>What's new</summary><div class="notes">${esc(a.notes)}</div></details>` : '';
+  if (u.cannot_install) {
+    card.innerHTML = `<b>Twinfold ${esc(a.version)} is available</b><small>${esc(u.cannot_install)}</small>${notes}`;
+    return;
+  }
+  const working = u.working || updateProgress;
+  card.innerHTML = `<b>Twinfold ${esc(a.version)} is available</b>
+    <small>You have ${esc(u.current)}. ${u.downloaded ? 'It\'s downloaded and ready.' : ''} Updating restarts Twinfold; your folder pairs and schedules stay as they are.</small>
+    ${notes}
+    ${working && pct !== null ? `<div class="bar"><i style="width:${pct}%"></i></div><small>Downloading… ${pct}%</small>` : ''}
+    <div class="update-actions">
+      <button class="btn primary" type="button" data-update="install" ${working || S.running ? 'disabled' : ''}>${working ? 'Updating…' : 'Update now'}</button>
+      <button class="link-btn" type="button" data-update="later">Later</button>
+    </div>`;
+}
+
+function setUpdateStatus(s) {
+  updateStatus = s;
+  if (!s.working) updateProgress = null;
+  renderUpdateCard();
+  renderVersionInfo();
+}
+
+function renderVersionInfo() {
+  const el = $('#versionInfo');
+  const u = updateStatus;
+  if (!el || !u) return;
+  const checked = u.last_checked ? ` Last checked ${ago(u.last_checked)}.` : '';
+  el.textContent = u.error ? `Twinfold ${u.current}. ${u.error}`
+    : u.available ? `Twinfold ${u.current}. Version ${u.available.version} is available.`
+    : `Twinfold ${u.current}.${u.last_checked ? ' You have the latest version.' : ''}${checked}`;
+}
+
+$('#updateCard').addEventListener('click', async (e) => {
+  const act = e.target.closest('[data-update]')?.dataset.update;
+  if (act === 'later') { updateDismissed = updateStatus?.available?.version || ''; return renderUpdateCard(); }
+  if (act !== 'install') return;
+  updateProgress = { downloaded: 0, total: null };
+  renderUpdateCard();
+  try {
+    await api.invoke('install_update'); // on success Twinfold closes and the installer takes over
+  } catch (err) {
+    updateProgress = null;
+    toast(String(err));
+    setUpdateStatus(await api.invoke('update_status'));
+  }
+});
+
+$('#checkUpdates').addEventListener('click', async () => {
+  $('#versionInfo').textContent = 'Checking…';
+  try {
+    const s = await api.invoke('check_for_update');
+    updateDismissed = '';
+    setUpdateStatus(s);
+  } catch (err) {
+    setUpdateStatus(await api.invoke('update_status'));
+  }
+});
+
+api.listen('update-status', (ev) => setUpdateStatus(ev.payload));
+api.listen('update-progress', (ev) => { updateProgress = ev.payload; renderUpdateCard(); });
+api.invoke('update_status').then(setUpdateStatus).catch(() => {});
 
 $('#testNotify').addEventListener('click', () => {
   api.invoke('test_notification').then(() => toast('Sent. If nothing appeared, check Windows Settings → System → Notifications.')).catch((e) => toast(String(e)));
