@@ -570,6 +570,31 @@ fn refresh_tasks(store: &eng::Store) {
     }
 }
 
+/// An installed Twinfold runs its tasks itself, so the stable copy a build-folder Twinfold
+/// made in %LOCALAPPDATA%\Twinfold\scheduled is left over. Removes it once every
+/// scheduled task is known to start something else.
+fn remove_stale_task_copy(store: &eng::Store) {
+    if is_build_output(&exe_path()) {
+        return;
+    }
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let dir = PathBuf::from(base).join("Twinfold").join("scheduled");
+    if !dir.exists() {
+        return;
+    }
+    let prefix = dir.to_string_lossy().to_lowercase();
+    for pair in store.load_pairs().unwrap_or_default().iter().filter(|p| p.schedule.enabled) {
+        // Can't tell what a task runs: keep the copy, just in case.
+        let Some(command) = schedule::query(pair).and_then(|t| t.command) else { return };
+        if command.to_string_lossy().to_lowercase().starts_with(&prefix) {
+            return;
+        }
+    }
+    if std::fs::remove_dir_all(&dir).is_ok() {
+        store.log_line(&format!("Removed the old scheduled-task copy in {}", dir.display()));
+    }
+}
+
 // ---------- tray ----------
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -652,6 +677,7 @@ fn main() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 refresh_tasks(&store);
+                remove_stale_task_copy(&store);
                 std::thread::sleep(Duration::from_secs(20));
                 loop {
                     check_health(&handle);
