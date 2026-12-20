@@ -9,7 +9,7 @@
 //   latest.json                            the manifest Twinfold checks for updates
 //
 // Upload all three to a release tagged v<version>. The app looks for
-// https://github.com/minimalhandle/Twinfold/releases/latest/download/latest.json,
+// https://github.com/Nimloft/Twinfold/releases/latest/download/latest.json,
 // so the release must be published (not a draft or pre-release) to be picked up.
 
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const REPO = 'minimalhandle/Twinfold';
+const REPO = 'Nimloft/Twinfold';
 
 const conf = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8').replace(/^﻿/, ''));
 const version = conf.version;

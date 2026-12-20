@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Twinfold. Downloads are on the [releases page](https://github.com/minimalhandle/Twinfold/releases).
+All notable changes to Twinfold. Downloads are on the [releases page](https://github.com/Nimloft/Twinfold/releases).
 
 ## [Unreleased]
 
@@ -46,6 +46,6 @@ The first stable release of Twinfold, a modern replacement for Microsoft SyncToy
 ### Updates
 - Signed automatic updates: Ask me, Update automatically or Don't check. Twinfold checks when it starts and when you open its window, and shows what's new after it updates.
 
-[Unreleased]: https://github.com/minimalhandle/Twinfold/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/minimalhandle/Twinfold/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/minimalhandle/Twinfold/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Nimloft/Twinfold/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Nimloft/Twinfold/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Nimloft/Twinfold/releases/tag/v1.0.0

@@ -6,7 +6,7 @@
 
 <p align="center">
   Keep pairs of folders in sync on Windows. A modern replacement for Microsoft SyncToy.<br>
-  <a href="https://github.com/minimalhandle/Twinfold/releases/latest"><b>Download for Windows</b></a>
+  <a href="https://github.com/Nimloft/Twinfold/releases/latest"><b>Download for Windows</b></a>
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@
 
 ## Install
 
-Download `Twinfold_x.y.z_x64-setup.exe` from the [latest release](https://github.com/minimalhandle/Twinfold/releases/latest) and run it. After that, Twinfold keeps itself up to date (Settings → Updates).
+Download `Twinfold_x.y.z_x64-setup.exe` from the [latest release](https://github.com/Nimloft/Twinfold/releases/latest) and run it. After that, Twinfold keeps itself up to date (Settings → Updates).
 
 ## Command line
 

@@ -377,7 +377,7 @@ pub fn whats_new(app: AppHandle) -> Option<WhatsNew> {
 }
 
 /// Where each release's latest.json lives; its "notes" are the release notes.
-const RELEASES: &str = "https://github.com/minimalhandle/Twinfold/releases/download";
+const RELEASES: &str = "https://github.com/Nimloft/Twinfold/releases/download";
 
 #[derive(Clone, Serialize)]
 pub struct ReleaseNotes {
