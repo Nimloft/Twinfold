@@ -1,6 +1,9 @@
 //! Twinfold's sync engine: scan both folders, compare against the last snapshot,
 //! plan (preview), then execute and take a new snapshot.
 
+mod protection;
+mod points;
+pub use points::{restore_point, restore_points, RestorePoint};
 mod drives;
 mod exec;
 mod filter;
@@ -87,6 +90,7 @@ pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
     }
     let mut plan = plan(pair, &left, &right, &snap);
     plan.delete_alert = delete_alert(pair, &plan);
+    plan.change_alert = protection::alert(pair, &plan, &snap);
     plan.notes = notes;
     if plan.held > 0 {
         plan.notes.push(format!(
@@ -120,27 +124,6 @@ pub fn delete_alert(pair: &FolderPair, plan: &Plan) -> Option<String> {
     None
 }
 
-/// Removes archive folders older than the pair's `archive_keep_days`.
-fn prune_archives(pair: &FolderPair, report: &mut RunReport) {
-    let days = pair.options.archive_keep_days;
-    if !pair.options.archive || days == 0 {
-        return;
-    }
-    let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(days as i64);
-    for root in [&pair.left, &pair.right] {
-        let Ok(items) = std::fs::read_dir(Path::new(root).join(ARCHIVE_DIR)) else { continue };
-        for item in items.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            let Ok(t) = chrono::NaiveDateTime::parse_from_str(&name, exec::ARCHIVE_STAMP) else { continue };
-            if t < cutoff && item.path().is_dir() {
-                if let Err(e) = std::fs::remove_dir_all(item.path()) {
-                    report.warnings.push(format!("Couldn't remove old archive {name}: {e}"));
-                }
-            }
-        }
-    }
-}
-
 /// Executes `plan` (minus the `excluded` step ids) and records the new snapshot.
 pub fn run(
     pair: &FolderPair,
@@ -157,10 +140,15 @@ pub fn run(
     let (pair, _) = follow_drives(pair, store);
     let pair = &pair;
     set_paused(false);
+    if pair.options.archive && pair.options.restore_points {
+        if let Err(e) = points::capture(pair, plan, excluded, progress, cancel) {
+            return RunReport::failed(&pair.id, &pair.name, format!("Could not save a restore point. Sync stopped. {e}"));
+        }
+    }
     let mut report = execute(pair, plan, excluded, progress, cancel);
     set_paused(false);
     store.remember_drives(pair);
-    prune_archives(pair, &mut report);
+    if report.ok() { points::prune(pair, &mut report); }
     match scan_both(pair) {
         Ok((left, right)) => {
             let next = Snapshot::refresh(&history(pair, store), &left, &right);
@@ -202,6 +190,7 @@ pub fn sync_now_with(
         }
     };
     let mut report = match preview(pair, store) {
+        Ok(plan) if plan.change_alert.is_some() => RunReport::failed(&pair.id, &pair.name, plan.change_alert.unwrap()),
         Ok(plan) => match &plan.delete_alert {
             Some(alert) if !allow_mass_delete => RunReport::failed(&pair.id, &pair.name, mass_delete_stop(alert)),
             _ => run(pair, &plan, &HashSet::new(), store, progress, cancel),

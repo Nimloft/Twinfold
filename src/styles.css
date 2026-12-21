@@ -93,6 +93,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- sidebar list ---------- */
 .pair-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
+.pair-list-empty { margin: 8px 10px; font-size: 13px; color: var(--muted); }
 .pair-item {
   display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 8px;
   padding: 8px 10px; border-radius: 8px; cursor: pointer; border: 0; background: none;
@@ -337,6 +338,7 @@ tr.missed-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .presets { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .presets .chip { height: 28px; font-size: 12.5px; }
 .opt-head { font-size: 13px; font-weight: 650; margin: 18px 0 8px; }
+#about a { color: var(--accent); text-underline-offset: 2px; }
 .inline-field { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; margin-bottom: 4px; }
 .inline-field[hidden] { display: none; }
 .inline-field input { width: 72px; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
@@ -446,3 +448,7 @@ tr.missed-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .progress-panel .speed { font-variant-numeric: tabular-nums; }
 .progress-panel .progress-actions { margin-top: 16px; display: flex; gap: 8px; justify-content: flex-end; }
 .progress-panel.paused .bar i { opacity: .45; }
+#profileRow:not([hidden]) { display: flex; width: 100%; gap: 6px; }
+#profilePick { flex: 1; min-width: 0; padding: 0 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.point-card { margin-bottom: 16px; overflow-wrap: anywhere; }
+.point-card select { max-width: 100%; }

@@ -89,6 +89,7 @@ pub struct Destination {
     root: String,
     available: bool,
     space: Option<Space>,
+    forecast: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -132,6 +133,7 @@ fn overview_of(store: &eng::Store, pair: &eng::FolderPair) -> PairOverview {
             .map(|(side, root)| Destination {
                 side,
                 available: Path::new(&root).is_dir(),
+                forecast: crate::forecast::estimate(store, pair, side, &root),
                 space: space(Path::new(&root)),
                 root,
             })
@@ -288,4 +290,22 @@ pub fn archive_folder(app: AppHandle, id: String, side: eng::Side) -> Result<Str
         eng::Side::Right => &pair.right,
     };
     Ok(PathBuf::from(root).join(eng::ARCHIVE_DIR).to_string_lossy().into_owned())
+}
+#[tauri::command]
+pub async fn list_points(app:AppHandle,id:String)->Result<Vec<eng::RestorePoint>,String>{
+    let store=state(&app).store.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(eng::restore_points(&store.find_pair(&id)?)))
+        .await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recover_point(app:AppHandle,id:String,side:eng::Side,version:String,parent:String)->Result<String,String>{
+    let store=state(&app).store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pair=store.find_pair(&id)?;
+        let _lock=store.lock_pair(&pair.id)?;
+        let to=eng::restore_point(&pair,side,&version,Path::new(&parent))?;
+        store.log_line(&format!("Recovered {} from {version} to {}", pair.name, to.display()));
+        Ok(to.display().to_string())
+    }).await.map_err(|e|e.to_string())?
 }

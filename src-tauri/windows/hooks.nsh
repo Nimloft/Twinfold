@@ -12,3 +12,9 @@
     Pop $0
   ${EndIf}
 !macroend
+
+; Keep the install-directory registry key used by earlier builds. Only change
+; the publisher shown in Windows Settings > Apps.
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "Nimloft"
+!macroend

@@ -108,6 +108,7 @@ async function loadPairs() {
   loadHealth();
   const p = current();
   if (p && view(p.id).tab === 'history') loadHistory(p.id);
+  if (p && view(p.id).tab === 'restore') loadArchive(p.id);
   if (S.selected === 'overview') loadOverview();
 }
 
@@ -135,6 +136,20 @@ async function loadHistory(id) {
 }
 
 // ---------- sidebar ----------
+function profiles() {
+  const names = new Map();
+  for (const p of S.pairs) for (const name of p.options.profiles || []) names.set(name.toLowerCase(), name);
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
+}
+function profilePairs() {
+  const name = $('#profilePick').value.toLowerCase();
+  return S.pairs.filter(p => p.active && p.options.profiles?.some(n => n.toLowerCase() === name));
+}
+function updateProfileButton() {
+  const count = profilePairs().length;
+  $('#runProfile').disabled = !!S.running || !count;
+  $('#runProfile').textContent = 'Run (' + count + ')';
+}
 function renderSidebar() {
   const list = $('#pairList');
   list.innerHTML = S.pairs.map((p) => {
@@ -153,8 +168,15 @@ function renderSidebar() {
       <span style="min-width:0"><div class="name">${esc(p.name)}</div><div class="meta">${esc(meta)}</div></span>
       <span class="dot ${dot}"></span>
     </button>`;
-  }).join('') || `<p class="pair-item meta" style="cursor:default;color:var(--faint)">No folder pairs yet</p>`;
+  }).join('') || `<p class="pair-list-empty">No folder pairs yet</p>`;
   $('#runAll').disabled = !!S.running || !S.pairs.some((p) => p.active);
+  const pick = $('#profilePick');
+  const previous = pick.value;
+  const names = profiles();
+  $('#profileRow').hidden = !names.length;
+  pick.replaceChildren(...names.map(name => new Option(name, name)));
+  if (names.includes(previous)) pick.value = previous;
+  updateProfileButton();
   renderOverviewButton();
 }
 
@@ -427,6 +449,7 @@ function renderPlan(v) {
   const banners = [];
   if (!plan.has_history) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">First run for this pair: nothing will be deleted. From the next run on, Twinfold remembers what both folders looked like and can follow deletes and renames.</div></div>`);
   for (const n of plan.notes || []) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">${esc(n)}</div></div>`);
+  if (plan.change_alert) banners.push(`<div class="banner error"><div class="grow"><b>Sync paused.</b> ${esc(plan.change_alert)}</div></div>`);
   if (plan.delete_alert) banners.push(`<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>Large delete.</b> ${esc(plan.delete_alert)} Check the Deletes below before running. Scheduled runs of this pair stop rather than do this.</div></div>`);
   const build = buildFolderSteps(plan.ops, current());
   if (build) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>${build.count.toLocaleString()} of these steps are inside build or dependency folders</b> (${build.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them. Copies already on the other side are left alone.
@@ -601,9 +624,9 @@ async function copyInUse(p) {
 }
 
 function renderRunAll() {
-  if (S.running) return `<header class="pair-head"><div class="titles"><h1>Running all active pairs</h1></div></header>${renderProgress()}`;
+  if (S.running) return `<header class="pair-head"><div class="titles"><h1>Syncing selected pairs</h1></div></header>${renderProgress()}`;
   const reps = S.runAllReports || [];
-  return `<header class="pair-head"><div class="titles"><h1>Run all — results</h1><div class="sub">${reps.length} folder pair${reps.length === 1 ? '' : 's'}</div></div></header>
+  return `<header class="pair-head"><div class="titles"><h1>Sync results</h1><div class="sub">${reps.length} folder pair${reps.length === 1 ? '' : 's'}</div></div></header>
     <div class="panel">
       <table class="ops"><colgroup><col style="width:34px"><col style="width:28%"><col><col style="width:80px"></colgroup>
       <tbody>${reps.map((r) => {
@@ -633,11 +656,16 @@ async function doPreview(p) {
 }
 
 async function doRun(ids) {
-  // A previewed mass delete needs a deliberate yes.
+  const approved = {};
   for (const id of ids) {
     const v = view(id);
     const o = S.pairs.find((p) => p.id === id)?.options || {};
     const where = o.archive ? 'into the pair\'s _Twinfold_Archive folder' : o.use_recycle_bin ? 'to the Recycle Bin' : 'away permanently';
+    if (v.plan?.change_alert) {
+      const plan = v.plan;
+      if (!(await confirmBox('Approve unusual changes?', plan.change_alert, 'Approve this run'))) return;
+      approved[id] = plan.created_at;
+    }
     if (v.plan?.delete_alert && !(await confirmBox('Run this large delete?', `${v.plan.delete_alert} Deleted files go ${where}.`, 'Run anyway'))) return;
   }
   const excluded = {};
@@ -651,7 +679,7 @@ async function doRun(ids) {
   render();
   let reports = [];
   try {
-    reports = await api.invoke('run', { ids, excluded });
+    reports = await api.invoke('run', { ids, excluded, approved });
   } catch (e) {
     toast(String(e));
   }
@@ -684,6 +712,13 @@ function openPairDialog(p) {
   form.include.value = o.include.join('\n');
   form.exclude.value = o.exclude.join('\n');
   for (const k of ['skip_hidden', 'skip_system', 'skip_read_only', 'compare_contents', 'use_recycle_bin', 'archive']) form[k].checked = !!o[k];
+  form.profiles.value = (o.profiles || []).join(', ');
+  $('#knownProfiles').replaceChildren(...profiles().map(name => new Option(name, name)));
+  form.guard_changes.checked = o.guard_changes !== false;
+  form.restore_points.checked = !!o.restore_points;
+  form.require_ac.checked = !!o.require_ac;
+  form.network.value = o.network || '';
+  for (const k of ['archive_daily','archive_weekly','archive_monthly','limit_mib','limit_start','limit_end','idle_minutes']) form[k].value = o[k] || 0;
   form.archive_keep_days.value = o.archive_keep_days;
   form.max_delete_percent.value = o.max_delete_percent;
   form.on_conflict.value = o.on_conflict || 'newer';
@@ -701,7 +736,7 @@ function openPairDialog(p) {
   form.auto_connect.checked = auto.on_connect;
   form.auto_watch.checked = auto.watch;
   form.auto_delay.value = auto.watch_delay_secs;
-  $('#autoSection').open = auto.on_connect || auto.watch;
+  $('#autoSection').open = auto.on_connect || auto.watch || !!(o.network || o.idle_minutes || o.require_ac);
   updateAutoFields();
   form.active.checked = p ? p.active : true;
   const s = { enabled: false, repeat: 'daily', time: '02:00', days: [1, 2, 3, 4, 5], every_hours: 4, wake: false, only_on_ac: false, needs_network: false, ...(p?.schedule || {}) };
@@ -716,7 +751,7 @@ function openPairDialog(p) {
   $('#scheduleSection').open = s.enabled;
   updateScheduleFields();
   updateArchiveFields();
-  $('.advanced:not(#scheduleSection):not(#autoSection):not(#hooksSection)').open = !!(o.include.length || o.exclude.length || o.archive || o.max_size || o.min_size || o.max_age_days || o.copy_in_use);
+  $('.advanced:not(#scheduleSection):not(#autoSection):not(#hooksSection)').open = !!(o.include.length || o.exclude.length || o.archive || o.limit_mib || o.max_size || o.min_size || o.max_age_days || o.copy_in_use);
   $('#pairError').hidden = true;
   $('#pairDialog').showModal();
   form.name.focus();
@@ -811,7 +846,19 @@ form.addEventListener('submit', async (e) => {
       skip_read_only: form.skip_read_only.checked,
       compare_contents: form.compare_contents.checked,
       use_recycle_bin: form.use_recycle_bin.checked,
+      profiles: [...new Set(form.profiles.value.split(',').map(s => s.trim()).filter(Boolean))],
+      guard_changes: form.guard_changes.checked,
+      require_ac: form.require_ac.checked,
+      network: form.network.value.trim(),
+      idle_minutes: +form.idle_minutes.value,
+      limit_mib: +form.limit_mib.value,
+      limit_start: +form.limit_start.value,
+      limit_end: +form.limit_end.value,
       archive: form.archive.checked,
+      restore_points: form.restore_points.checked,
+      archive_daily: +form.archive_daily.value,
+      archive_weekly: +form.archive_weekly.value,
+      archive_monthly: +form.archive_monthly.value,
       archive_keep_days: clampInt(form.archive_keep_days.value, 0, 3650, 30),
       max_delete_percent: clampInt(form.max_delete_percent.value, 0, 100, 25),
       on_conflict: form.on_conflict.value || 'newer',
@@ -864,6 +911,15 @@ form.addEventListener('click', async (e) => {
 
 // ---------- events ----------
 $('#newPair').addEventListener('click', () => openPairDialog(null));
+$('#profilePick').addEventListener('change', updateProfileButton);
+$('#runProfile').addEventListener('click', async () => {
+  const pairs = profilePairs();
+  if (!pairs.length || S.running || !(await confirmBox('Run ' + $('#profilePick').value + '?', pairs.map(p => p.name).join(', '), 'Sync profile'))) return;
+  S.selected = pairs.length === 1 ? pairs[0].id : 'runall';
+  if (pairs.length === 1) view(pairs[0].id).tab = 'sync';
+  S.runAllReports = null;
+  doRun(pairs.map(p => p.id));
+});
 $('#runAll').addEventListener('click', () => {
   const ids = S.pairs.filter((p) => p.active).map((p) => p.id);
   if (!ids.length) return;
@@ -875,6 +931,17 @@ $('#openLog').addEventListener('click', () => api.invoke('open_log').catch((e) =
 
 // ---------- settings ----------
 const settingsForm = $('#settingsForm');
+// Let the browser mock follow normal links. In the app, use the default browser.
+$('#about').addEventListener('click', (event) => {
+  const link = event.target.closest('a');
+  if (!T || !link) return;
+  event.preventDefault();
+  api.invoke('open_about_link', { url: link.href }).catch((err) => {
+    $('#settingsError').textContent = String(err);
+    $('#settingsError').hidden = false;
+  });
+});
+
 $('#openSettings').addEventListener('click', async () => {
   try {
     const s = await api.invoke('get_settings');
@@ -1245,6 +1312,7 @@ main.addEventListener('click', async (e) => {
       return;
     }
     case 'refresh-overview': loadHealth(); return loadOverview();
+    case 'recover': return recoverPoint(p);
     case 'restore':
     case 'restore-to':
       return p && doRestore(p, +e.target.closest('[data-i]').dataset.i, act === 'restore-to');
@@ -1427,7 +1495,7 @@ function renderOverview() {
         <div><dt>Last 30 days</dt><dd>${x ? `${x.runs_30_days} run${x.runs_30_days === 1 ? '' : 's'}${x.failed_30_days ? `, <span class="bad-text">${x.failed_30_days} with problems</span>` : ''}` : '…'}</dd></div>
         <div><dt>Contents checked</dt><dd>${x?.verify ? `<span class="${x.verify.ok ? '' : 'bad-text'}">${esc(ago(x.verify.finished_at))}${x.verify.ok ? '' : ': problems found'}</span>` : 'Never'} · <button class="link-btn" data-act="verify" data-pair="${esc(p.id)}" ${S.running ? 'disabled' : ''}>Check now</button></dd></div>
       </dl>
-      ${x ? x.destinations.map((d) => `<div class="ov-dest"><div class="ov-root" title="${esc(d.root)}">${esc(d.root)}</div>${spaceBar(d)}</div>`).join('') : ''}
+      ${x ? x.destinations.map((d) => `<div class="ov-dest"><div class="ov-root" title="${esc(d.root)}">${esc(d.root)}</div>${spaceBar(d)}${d.forecast ? `<div class="hint">${esc(d.forecast)}</div>` : ''}</div>`).join('') : ''}
       <footer>${auto.length ? auto.map((a) => `<span class="badge">${esc(a)}</span>`).join('') : '<span class="muted">Runs when you start it</span>'}</footer>
     </article>`;
   }).join('');
@@ -1442,7 +1510,8 @@ function renderOverview() {
 // ---------- restore ----------
 async function loadArchive(id) {
   try {
-    view(id).archive = await api.invoke('list_archive', { id });
+    const [archive, points] = await Promise.all([api.invoke('list_archive', { id }), T ? api.invoke('list_points', { id }) : []]);
+    view(id).archive = { ...archive, points };
   } catch (e) {
     view(id).archive = { files: [], truncated: false, error: String(e) };
   }
@@ -1453,6 +1522,36 @@ async function loadArchive(id) {
 const restoreSide = (p, f) => (p.mode === 'synchronize' ? f.side : 'left');
 
 function renderRestore(p, v) {
+  const points = v.archive?.points || [];
+  const content = renderVersions(p, v);
+  if (!points.length && !(p.options.archive && p.options.restore_points)) return content;
+  return `<section class="panel pad point-card">
+    <strong>Folder restore points</strong>
+    <p class="hint">Recover the included files as they were before a sync. Both current folders stay untouched.</p>
+    ${points.length ? `<div class="inline-field"><select id="pointPick" aria-label="Restore point">${points.map((point,i) =>
+      `<option value="${i}">${esc(fmtWhen(point.at))} · ${esc(point.side)} folder</option>`).join('')}</select>
+      <button class="btn" data-act="recover" ${v.recovering || S.running ? 'disabled' : ''}>${v.recovering ? 'Restoring…' : 'Restore to new folder…'}</button></div>` : '<small>Points appear after the next sync that changes a folder.</small>'}
+    ${v.recovery ? `<p class="hint">${esc(v.recovery)}</p>` : ''}
+  </section>` + content;
+}
+
+async function recoverPoint(p) {
+  const v = view(p.id);
+  const point = v.archive.points[+$('#pointPick').value];
+  const parent = await api.pick().catch(() => null);
+  if (!parent || !point) return;
+  v.recovering = true;
+  v.recovery = '';
+  render();
+  try {
+    const path = await api.invoke('recover_point', { id: p.id, side: point.side, version: point.version, parent });
+    v.recovery = 'Recovered to ' + path;
+  } catch (e) { v.recovery = String(e); }
+  v.recovering = false;
+  render();
+}
+
+function renderVersions(p, v) {
   const a = v.archive;
   const off = !p.options.archive ? `<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>Keep old versions is off for this pair.</b> Replaced and deleted files ${p.options.use_recycle_bin ? 'go to the Recycle Bin, where you can restore them from' : 'are deleted for good'}. Turn it on to keep every version in a dated archive you can restore from here, including on USB and network drives.
     <div class="banner-actions"><button class="btn" data-act="edit">Turn it on in the pair's options</button></div></div></div>` : '';

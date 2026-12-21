@@ -46,6 +46,7 @@ struct Runner {
     queue: Vec<(String, &'static str)>,
     events_tx: Sender<String>,
     events_rx: Receiver<String>,
+    retry: HashMap<String, Instant>,
     last_connect_check: Instant,
 }
 
@@ -61,6 +62,7 @@ pub fn start(app: AppHandle) {
             queue: vec![],
             events_tx: tx,
             events_rx: rx,
+            retry: HashMap::new(),
             last_connect_check: Instant::now() - CONNECT_EVERY,
         };
         loop {
@@ -168,7 +170,8 @@ impl Runner {
     }
 
     fn run_queue(&mut self, store: &eng::Store) {
-        while let Some((id, trigger)) = self.queue.first().cloned() {
+        for _ in 0..self.queue.len() {
+            let Some((id, trigger)) = self.queue.first().cloned() else { break };
             let st = state(&self.app);
             // Something else is syncing: try again on a later tick.
             if st.busy.load(Ordering::SeqCst) || store.lock_pair(&id).is_err() {
@@ -180,6 +183,18 @@ impl Runner {
             if !Path::new(&left).is_dir() || !Path::new(&right).is_dir() {
                 continue;
             }
+            if (trigger == "drive" && !pair.auto.on_connect) || (trigger == "watch" && !pair.auto.watch) { continue; }
+            if self.retry.get(&id).is_some_and(|t| *t > Instant::now()) {
+                self.enqueue(&id, trigger);
+                continue;
+            }
+            if let Some(reason) = crate::conditions::blocked(&pair.options) {
+                if !self.retry.contains_key(&id) { store.log_line(&format!("{} waiting: {reason}", pair.name)); }
+                self.retry.insert(id.clone(), Instant::now() + Duration::from_secs(60));
+                self.enqueue(&id, trigger);
+                continue;
+            }
+            self.retry.remove(&id);
             self.run_pair(store, &pair, trigger);
         }
     }
@@ -195,6 +210,7 @@ impl Runner {
         let _ = self.app.emit("auto-run", AutoRunEvent { pair_id: pair.id.clone(), trigger, done: false, summary: None });
         crate::set_tray_tooltip(&self.app, &format!("Twinfold — syncing {}", pair.name));
         let report = eng::sync_now(pair, store, &mut |_| {}, &cancel);
+        crate::forecast::sample(store, pair);
         let _ = store.record_run(&report, trigger);
         st.busy.store(false, Ordering::SeqCst);
         crate::set_tray_tooltip(&self.app, &st.tray_base.lock().unwrap().clone());

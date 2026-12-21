@@ -501,3 +501,72 @@ fn changing_a_schedule_resets_its_start() {
     same.schedule.time = "03:00".into();
     assert_ne!(f.store.upsert_pair(same).unwrap().schedule_since.as_deref(), Some(since.as_str()));
 }
+
+#[test]
+fn suspicious_replacements_and_new_extensions_stop_unattended_sync() {
+    let f = fx(Mode::Echo);
+    for i in 0..25 { put(&f.left, &format!("{i}.txt"), "good", i); }
+    f.run();
+    for i in 0..20 { put(&f.left, &format!("{i}.txt"), "altered", 100+i); }
+    assert!(f.preview().change_alert.is_some());
+    let report = sync_now_with(&f.pair, &f.store, &mut |_| {}, &AtomicBool::new(false), true);
+    assert!(!report.ok());
+    assert_eq!(read(&f.right,"1.txt").unwrap(), "good");
+    for i in 0..20 { put(&f.left, &format!("{i}.txt"), "good", i); }
+    for i in 0..5 {
+        fs::remove_file(f.left.join(format!("{i}.txt"))).unwrap();
+        put(&f.left, &format!("{i}.txt.locked"), "changed", 200+i);
+    }
+    assert!(f.preview().change_alert.unwrap().contains(".locked"));
+    assert!(!sync_now(&f.pair, &f.store, &mut |_| {}, &AtomicBool::new(false)).ok());
+    assert!(f.right.join("1.txt").exists());
+}
+
+#[test]
+fn restore_point_recovers_earlier_tree_without_touching_live_files() {
+    let mut f = fx(Mode::Echo);
+    put(&f.left, "folder/a.txt","first",0);
+    put(&f.left, "old.txt","old",0);
+    f.run();
+    f.pair.options.archive = true;
+    f.pair.options.restore_points = true;
+    put(&f.left, "folder/a.txt","second",15);
+    fs::remove_file(f.left.join("old.txt")).unwrap();
+    put(&f.left,"new.txt","new",25);
+    f.run();
+    f.assert_noop();
+    let points = restore_points(&f.pair);
+    assert_eq!(points.len(),1);
+    let version = &points[0].version;
+    let recover = |parent: &Path| restore_point(&f.pair,Side::Right,version,parent);
+    assert!(recover(&f.left).is_err());
+    let output = recover(f._tmp.path()).unwrap();
+    assert!(recover(f._tmp.path()).is_err());
+    assert_eq!(read(&output,"folder/a.txt").unwrap(),"first");
+    assert_eq!(read(&output,"old.txt").unwrap(),"old");
+    assert!(!output.join("new.txt").exists());
+    assert_eq!(read(&f.right,"folder/a.txt").unwrap(),"second");
+    assert!(!f.right.join("old.txt").exists());
+    assert!(restore_point(&f.pair,Side::Right,"../",f._tmp.path()).is_err());
+}
+
+#[test]
+fn parallel_copies_share_the_rate_limit() {
+    let mut f = fx(Mode::Echo);
+    f.pair.options.limit_mib = 2;
+    for i in 0..4 { put(&f.left,&format!("file{i}"),&"x".repeat(262144),0); }
+    let start = std::time::Instant::now();
+    f.run();
+    assert!(start.elapsed().as_millis()>=490);
+}
+
+#[test]
+fn failed_capture_leaves_destination_untouched() {
+    let mut f = fx(Mode::Echo);
+    f.pair.options.archive = true;
+    f.pair.options.restore_points = true;
+    put(&f.left,"new.txt","new",0);
+    put(&f.right,ARCHIVE_DIR,"blocked",0);
+    assert!(!sync_now(&f.pair,&f.store,&mut |_| {},&AtomicBool::new(false)).ok());
+    assert!(!f.right.join("new.txt").exists());
+}

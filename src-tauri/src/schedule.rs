@@ -17,7 +17,7 @@ pub fn task_name(pair: &FolderPair) -> String {
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
         .collect();
-    format!("\\Twinfold\\{}", clean.trim().trim_end_matches('.'))
+    format!("\\{}\\{}", crate::APP_NAME, clean.trim().trim_end_matches('.'))
 }
 
 fn esc(s: &str) -> String {

@@ -8,7 +8,12 @@
 //!   Twinfold.exe --run-all    sync every active pair with no window and exit
 //!   Twinfold.exe --copy-in-use <job>  copy files in use as administrator (see elevate.rs)
 
+mod conditions;
+mod forecast;
 mod auto;
+
+const PREVIEW: bool = option_env!("TWINFOLD_PREVIEW").is_some();
+const APP_NAME: &str = if PREVIEW { "Twinfold Preview" } else { "Twinfold" };
 mod backup;
 mod elevate;
 mod imports;
@@ -64,7 +69,7 @@ fn is_build_output(exe: &std::path::Path) -> bool {
 /// the project can't silently break the schedules.
 fn task_exe() -> PathBuf {
     let exe = exe_path();
-    if !is_build_output(&exe) {
+    if PREVIEW || !is_build_output(&exe) {
         return exe;
     }
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return exe };
@@ -416,9 +421,9 @@ pub(crate) fn set_start_with_windows(on: bool) -> Result<(), String> {
         .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
         .map_err(|e| e.to_string())?;
     if on {
-        key.set_value("Twinfold", &format!("\"{}\" --tray", exe_path().display())).map_err(|e| e.to_string())
+        key.set_value(APP_NAME, &format!("\"{}\" --tray", exe_path().display())).map_err(|e| e.to_string())
     } else {
-        match key.delete_value("Twinfold") {
+        match key.delete_value(APP_NAME) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }
@@ -426,6 +431,18 @@ pub(crate) fn set_start_with_windows(on: bool) -> Result<(), String> {
 }
 
 // ---------- misc ----------
+
+#[tauri::command]
+fn open_about_link(url: String) -> Result<(), String> {
+    if !matches!(url.as_str(), "https://nimloft.com/" | "https://ko-fi.com/nimloft") {
+        return Err("Unknown Twinfold link.".into());
+    }
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {url}: {e}"))
+}
 
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
@@ -477,6 +494,7 @@ async fn run(
     app: AppHandle,
     ids: Vec<String>,
     excluded: HashMap<String, Vec<usize>>,
+    approved: HashMap<String, String>,
 ) -> Result<Vec<eng::RunReport>, String> {
     let (store, cancel, busy, stored) = {
         let st = state(&app);
@@ -536,10 +554,21 @@ async fn run(
             // A previewed plan was seen (and any mass-delete warning confirmed) in the
             // window. One made here wasn't, so it gets the same check as a scheduled run.
             let plan = match stored.get(id) {
-                Some(p) => Ok(p.clone()),
-                None => eng::preview(&pair, &store).and_then(|p| match &p.delete_alert {
-                    Some(alert) => Err(eng::mass_delete_stop(alert)),
-                    None => Ok(p),
+                Some(p) if excluded.contains_key(id) => {
+                    if p.change_alert.is_some() && approved.get(id) != Some(&p.created_at) {
+                        Err("Review the unusual changes in a fresh preview first.".into())
+                    } else {
+                        Ok(p.clone())
+                    }
+                }
+                _ => eng::preview(&pair, &store).and_then(|p| {
+                    if let Some(alert) = &p.change_alert {
+                        Err(alert.clone())
+                    } else if let Some(alert) = &p.delete_alert {
+                        Err(eng::mass_delete_stop(alert))
+                    } else {
+                        Ok(p)
+                    }
                 }),
             };
             let plan = match plan {
@@ -573,6 +602,7 @@ async fn run(
                 let _ = emitter.emit("progress", event("after", None));
             }
             eng::after_sync(&pair, &mut report);
+            forecast::sample(&store, &pair);
             let _ = store.record_run(&report, "app");
             reports.push(report);
         }
@@ -601,7 +631,13 @@ fn run_headless(target: Option<&str>) -> i32 {
     let settings = store.load_settings();
     let mut ok = true;
     for pair in pairs {
+        if let Some(reason) = conditions::blocked(&pair.options) {
+            // Legacy history treats log entries starting with "pair name:" as completed runs.
+            store.log_line(&format!("Scheduled sync skipped for {}. {reason}", pair.name));
+            continue;
+        }
         let report = eng::sync_now(&pair, &store, &mut |_| {}, &cancel);
+        forecast::sample(&store, &pair);
         let _ = store.record_run(&report, "schedule");
         if !report.ok() && settings.notify_problems {
             notify::show(&format!("{} didn't sync", pair.name), &report.summary());
@@ -640,7 +676,7 @@ fn refresh_tasks(store: &eng::Store) {
 /// made in %LOCALAPPDATA%\Twinfold\scheduled is left over. Removes it once every
 /// scheduled task is known to start something else.
 fn remove_stale_task_copy(store: &eng::Store) {
-    if is_build_output(&exe_path()) {
+    if PREVIEW || is_build_output(&exe_path()) {
         return;
     }
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
@@ -710,6 +746,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    if PREVIEW {
+        let base = std::env::var_os("APPDATA").expect("No Windows profile");
+        std::env::set_var("TWINFOLD_HOME", PathBuf::from(base).join(APP_NAME));
+    }
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--run") {
         std::process::exit(run_headless(args.get(i + 1).map(String::as_str)));
@@ -780,6 +820,7 @@ fn main() {
             get_settings,
             save_settings,
             open_folder,
+            open_about_link,
             open_log,
             cancel,
             pause,
@@ -798,6 +839,8 @@ fn main() {
             updater::release_notes,
             backup::overview,
             backup::list_archive,
+            backup::list_points,
+            backup::recover_point,
             backup::restore_version,
             backup::last_verify,
             backup::verify_pair,

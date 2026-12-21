@@ -313,6 +313,7 @@ pub fn plan(pair: &FolderPair, left: &Tree, right: &Tree, snap: &Snapshot) -> Pl
         skipped: p.skipped,
         warnings,
         delete_alert: None,
+        change_alert: None,
         held: left.held.len() + right.held.len(),
         notes: vec![],
     }

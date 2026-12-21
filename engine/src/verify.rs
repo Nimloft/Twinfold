@@ -214,6 +214,7 @@ pub fn retry_plan(pair: &FolderPair, items: &[(String, Side)]) -> Result<Plan, S
         skipped: vec![],
         warnings: vec![],
         delete_alert: None,
+        change_alert: None,
         held: 0,
         notes: vec![],
     })
@@ -263,6 +264,7 @@ pub fn repair_plan(pair: &FolderPair, rels: &[String], from: Side) -> Result<Pla
         skipped: vec![],
         warnings: vec![],
         delete_alert: None,
+        change_alert: None,
         held: 0,
         notes: vec![],
     })

@@ -37,6 +37,21 @@
   <img src="docs/screenshots/overview-dark.png" alt="The Overview: each folder pair's last successful sync, size, recent runs, content checks and free space on its backup drive" width="820">
 </p>
 
+## Sync controls and recovery
+
+Enter comma-separated **Sync profiles** when editing a pair. The sidebar runs all active pairs in the selected profile. A pair can belong to multiple profiles.
+
+Under **Also run automatically**, set idle time, power and Windows network requirements. Scheduled runs skip an occurrence if a requirement is unmet. Drive and real-time runs check again every minute. Manual runs ignore these requirements.
+
+Under **Filters and options** you can adjust the following settings.
+
+- **Copying** limits the combined speed of the pair's parallel transfers in MiB/s. Use the same start and end hour for an all-day limit.
+- **Keep old versions** can save full restore points. Each point uses space on the destination for a copy of the files included by the pair. In **Restore**, choose a time and side, then select a location outside the pair. Twinfold creates a new folder there. Files excluded by filters and changes made before enabling points aren't recoverable this way.
+- **Retention** keeps all recent runs plus the latest archive and restore point in each selected calendar period, including the current one. Setting the overall day limit to zero keeps everything. Ordinary archives contain only replaced or deleted files from that run.
+- **Safety** flags five or more known filenames with the same added extension, or at least 20 replacements or renames affecting 40% or more of the previous file count. Inspect the preview before approving. This check can miss threats or flag legitimate bulk edits. Keep a separate offline backup.
+
+**Overview** estimates remaining drive space using the change in free space over up to 30 days, including other programs' writes. It needs samples from at least three different days.
+
 ## The three modes
 
 | | Synchronize | Echo | Contribute |

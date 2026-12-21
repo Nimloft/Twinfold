@@ -26,6 +26,10 @@
       <div class="sidebar-foot">
         <div id="whatsNewCard" class="update-card whats-new" hidden></div>
         <div id="updateCard" class="update-card" hidden></div>
+        <div id="profileRow" hidden>
+          <select id="profilePick" aria-label="Sync profile"></select>
+          <button type="button" class="btn" id="runProfile">Run</button>
+        </div>
         <button id="runAll" class="btn block" type="button">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>
           Run all active pairs
@@ -67,6 +71,12 @@
             <button class="btn" type="button" data-browse="right">Browse…</button>
           </div>
         </div>
+        <label class="field">
+          <span>Sync profiles · optional</span>
+          <input name="profiles" placeholder="Work, Full backup" maxlength="240" list="knownProfiles">
+          <datalist id="knownProfiles"></datalist>
+          <small class="muted">Separate names with commas. Run a profile from the sidebar to sync its active pairs.</small>
+        </label>
         <fieldset class="modes">
           <legend>What should happen</legend>
           <label class="mode-card">
@@ -140,6 +150,11 @@
             <span>seconds</span>
           </div>
           <p class="hint">These work while Twinfold is open or in the notification area, so turn on <b>Start with Windows</b> in Settings. They use the same safety checks as scheduled runs, and a drive-connected run tells you when it's finished.</p>
+          <h3 class="opt-head">Conditions for all automatic runs</h3>
+          <label class="toggle"><input type="checkbox" name="require_ac"> Only when plugged into power</label>
+          <label class="inline-field">Wait for <input type="number" name="idle_minutes" min="0" max="1440"> idle minutes (0 ignores activity)</label>
+          <label class="field"><span>Windows network profile</span><input name="network" maxlength="128" placeholder="Any network"></label>
+          <p class="hint">Scheduled runs skip this occurrence if conditions aren't met. Drive and real-time runs retry every minute. Manual syncs can run anytime.</p>
         </details>
         <details class="advanced">
           <summary>Filters and options</summary>
@@ -193,17 +208,32 @@
             <span>at a time</span>
           </div>
           <p class="hint">Several at a time is much faster for lots of small files and for network drives. Choose 1 file for an old USB hard drive.</p>
+          <label class="inline-field">Limit copies to <input name="limit_mib" type="number" min="0" max="10000"> MiB/s across all workers</label>
+          <div class="inline-field"><label>From <input name="limit_start" type="number" min="0" max="23"></label><label>until <input name="limit_end" type="number" min="0" max="23"></label> local hour</div>
+          <p class="hint">0 MiB/s means unlimited. Use hours 0–23. Matching hours apply the limit all day. Overnight windows work too.</p>
           <label class="toggle"><input type="checkbox" name="copy_in_use"> Copy files that are in use, such as an open Outlook data file</label>
           <p class="hint">Twinfold reads them from a shadow copy of the drive, a snapshot Windows makes for backups. That needs administrator rights, so Windows asks first. Without this, open files are reported and copied next time.</p>
           <h3 class="opt-head">Keep old versions</h3>
           <label class="toggle"><input type="checkbox" name="archive"> Move deleted and replaced files into a <code>_Twinfold_Archive</code> folder instead</label>
-          <div class="inline-field" data-archive>
-            <span>Remove archived versions after</span>
+          <div data-archive>
+          <label class="toggle"><input name="restore_points" type="checkbox"> Save a full restore point before changing a folder</label>
+          <p class="hint">Each point needs space for a full copy of the destination's included files. Recover it to a new folder from Restore. Sync stops if the copy fails.</p>
+          <div class="inline-field">
+            <span>Keep every run for</span>
             <input type="number" name="archive_keep_days" min="0" max="3650" step="1">
             <span>days (0 keeps them forever)</span>
           </div>
+          <div class="inline-field">
+            <label>Daily <input type="number" name="archive_daily" min="0" max="3650"></label>
+            <label>Weekly <input type="number" name="archive_weekly" min="0" max="520"></label>
+            <label>Monthly <input type="number" name="archive_monthly" min="0" max="120"></label>
+          </div>
+          <p class="hint">Also keep the last archive and restore point of each day, week or month for the number of periods above. Zero skips that tier. Cleanup follows successful syncs.</p>
+          </div>
           <p class="hint">The archive sits at the top of the folder being changed, with one dated folder per run. Unlike the Recycle Bin, it works on USB and network drives.</p>
           <h3 class="opt-head">Safety</h3>
+          <label class="toggle"><input type="checkbox" name="guard_changes"> Pause suspicious changes for review</label>
+          <p class="hint">Check for possible ransomware when many files are replaced or renamed, or several acquire the same extra extension. Review the preview to approve a flagged run.</p>
           <div class="inline-field">
             <span>Ask before a run deletes more than</span>
             <input type="number" name="max_delete_percent" min="0" max="100" step="1">
@@ -293,6 +323,12 @@
           <button class="btn" type="button" id="importSettings">Import…</button>
           <button class="btn" type="button" id="importSyncToy">Import from SyncToy…</button>
         </div>
+        <h3 class="opt-head">About Twinfold</h3>
+        <p class="hint" id="about">
+          Published by <a href="https://nimloft.com/" target="_blank" rel="noopener noreferrer">Nimloft</a>.
+          Twinfold is free. If it helps you, you can
+          <a href="https://ko-fi.com/nimloft" target="_blank" rel="noopener noreferrer">donate on Ko-fi</a>.
+        </p>
         <p id="settingsError" class="form-error" role="alert" hidden></p>
       </div>
       <footer class="sheet-foot">

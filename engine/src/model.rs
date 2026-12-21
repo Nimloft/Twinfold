@@ -76,6 +76,18 @@ pub struct Options {
     pub archive: bool,
     /// Archive folders older than this many days are removed after a run (0 = keep forever).
     pub archive_keep_days: u32,
+    pub archive_daily: u32,
+    pub archive_weekly: u32,
+    pub archive_monthly: u32,
+    pub restore_points: bool,
+    pub guard_changes: bool,
+    pub limit_mib: u32,
+    pub limit_start: u32,
+    pub limit_end: u32,
+    pub idle_minutes: u32,
+    pub require_ac: bool,
+    pub network: String,
+    pub profiles: Vec<String>,
     /// Stop before a run that deletes more than this percentage of one side's files
     /// (and at least [`MASS_DELETE_MIN`] files). 0 turns the check off.
     pub max_delete_percent: u32,
@@ -186,6 +198,18 @@ impl Default for Options {
             use_recycle_bin: true,
             archive: false,
             archive_keep_days: 30,
+            archive_daily: 0,
+            archive_weekly: 0,
+            archive_monthly: 0,
+            restore_points: false,
+            guard_changes: true,
+            limit_mib: 0,
+            limit_start: 0,
+            limit_end: 0,
+            idle_minutes: 0,
+            require_ac: false,
+            network: String::new(),
+            profiles: vec![],
             max_delete_percent: 25,
             on_conflict: ConflictPolicy::Newer,
             max_size: 0,
@@ -447,6 +471,8 @@ pub struct Plan {
     /// Unattended runs stop instead of carrying it out.
     #[serde(default)]
     pub delete_alert: Option<String>,
+    #[serde(default)]
+    pub change_alert: Option<String>,
     /// Files left alone because of the pair's size or date limits (both sides).
     #[serde(default)]
     pub held: usize,

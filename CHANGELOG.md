@@ -4,6 +4,25 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-21
+
+### Added
+- Twinfold pauses suspicious batches of file replacements, renames or added extensions so you can check for ransomware before syncing.
+- Optional restore points save a full copy of the included destination files before a sync. Recover them to a new folder from Restore.
+- Keep daily, weekly and monthly archives and restore points beyond the normal retention window.
+- Limit the combined speed of parallel copies during selected hours or all day.
+- Require idle time, AC power or a named Windows network for automatic runs.
+- Overview estimates when a drive will fill up after syncs on three different days.
+- Group active pairs into named profiles and run them from the sidebar.
+
+### Changed
+- Windows now lists Nimloft as Twinfold's publisher. Updates come from Nimloft's GitHub repository.
+- Settings now includes About Twinfold with links to Nimloft and Ko-fi.
+- You can read this version's release notes offline in Settings under What's new in this version.
+
+### Fixed
+- “No folder pairs yet” now fits on one line in the sidebar.
+
 ## [1.0.1] - 2026-12-15
 
 ### Fixed
@@ -46,6 +65,7 @@ The first stable release of Twinfold, a modern replacement for Microsoft SyncToy
 ### Updates
 - Signed automatic updates: Ask me, Update automatically or Don't check. Twinfold checks when it starts and when you open its window, and shows what's new after it updates.
 
-[Unreleased]: https://github.com/Nimloft/Twinfold/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Nimloft/Twinfold/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/Nimloft/Twinfold/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Nimloft/Twinfold/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Nimloft/Twinfold/releases/tag/v1.0.0

@@ -192,6 +192,7 @@ struct Ctx<'a> {
     recycle: bool,
     /// This run's archive folder name, when the pair keeps old versions.
     archive: Option<String>,
+    limiter: crate::protection::Limiter,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -348,6 +349,7 @@ impl Ctx<'_> {
             if n == 0 {
                 break;
             }
+            self.limiter.wait(n, self.cancel)?;
             w.write_all(&buf[..n]).map_err(err)?;
             self.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
         }
@@ -564,6 +566,7 @@ pub fn execute(
         bytes_done: AtomicU64::new(0),
         current: Mutex::new(String::new()),
         recycle: pair.options.use_recycle_bin,
+        limiter: crate::protection::Limiter::new(&pair.options),
         archive: pair.options.archive.then(|| chrono::Local::now().format(ARCHIVE_STAMP).to_string()),
     };
     let total = ops.len();

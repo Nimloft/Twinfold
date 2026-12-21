@@ -9,12 +9,12 @@ use std::path::PathBuf;
 use tauri_winrt_notification::{IconCrop, Toast};
 
 /// Same as the bundle identifier in tauri.conf.json.
-pub const APP_ID: &str = "app.twinfold.desktop";
+pub const APP_ID: &str = if crate::PREVIEW { "app.twinfold.preview" } else { "app.twinfold.desktop" };
 
 const ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
 fn icon_path() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Twinfold");
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(crate::APP_NAME);
     let path = dir.join("notification-icon.png");
     if std::fs::metadata(&path).map(|m| m.len() as usize) .ok() != Some(ICON.len()) {
         std::fs::create_dir_all(&dir).ok()?;
@@ -30,7 +30,7 @@ fn register(icon: Option<&PathBuf>) {
     else {
         return;
     };
-    let _ = key.set_value("DisplayName", &"Twinfold");
+    let _ = key.set_value("DisplayName", &crate::APP_NAME);
     if let Some(icon) = icon {
         let _ = key.set_value("IconUri", &icon.to_string_lossy().into_owned());
     }

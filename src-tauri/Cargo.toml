@@ -24,7 +24,7 @@ tauri-plugin-updater = "2.14.1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Free space on backup drives.
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 # Real-time runs: folder change notifications. (Renamed: `notify` is the notifications module.)
 notify_crate = { package = "notify", version = "8" }
 # Notice when the web view drawing the window crashes (see webview_guard.rs).

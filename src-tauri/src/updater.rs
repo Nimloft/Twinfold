@@ -97,7 +97,7 @@ pub fn note_version(app: &AppHandle) {
         return;
     }
     if read_whats_new(app).is_none_or(|w| w.version != current) {
-        write_whats_new(app, &WhatsNew { version: current.clone(), notes: None });
+        write_whats_new(app, &WhatsNew { version: current.clone(), notes: bundled_notes(&current) });
     }
     store.log_line(&format!("Twinfold update: now running {current}"));
     crate::notify::show(&format!("Twinfold updated to {current}"), "Open Twinfold to see what's new.");
@@ -115,6 +115,7 @@ fn ups(app: &AppHandle) -> tauri::State<'_, UpdateState> {
 }
 
 fn cannot_install() -> Option<String> {
+    if crate::PREVIEW { return Some("This preview cannot install updates.".into()); }
     if crate::is_build_output(&crate::exe_path()) {
         return Some(
             "This copy of Twinfold runs from a build folder, so it can't update itself. \
@@ -406,14 +407,28 @@ async fn fetch_notes(version: &str) -> Result<Option<String>, String> {
     Ok(json["notes"].as_str().map(str::to_string).filter(|n| !n.trim().is_empty()))
 }
 
-/// The release notes for a version (this one by default): saved ones if there are any,
-/// otherwise from that release on GitHub.
+// Manual installs and dismissed cards may have no cached updater manifest.
+// Match the plain text formatting used by the release workflow.
+fn bundled_notes(version: &str) -> Option<String> {
+    let heading = format!("## [{version}]");
+    let mut lines = include_str!("../../CHANGELOG.md").lines();
+    lines.find(|line| line.starts_with(&heading))?;
+    let notes = lines
+        .take_while(|line| !line.starts_with("## [") && !line.starts_with('['))
+        .map(|line| line.trim_start_matches("### ").replace("**", "").replace('`', ""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let notes = notes.trim();
+    (!notes.is_empty()).then(|| notes.to_owned())
+}
+
+/// Prefer the updater's notes, then the bundled changelog, then GitHub.
 #[tauri::command]
 pub async fn release_notes(app: AppHandle, version: Option<String>) -> Result<ReleaseNotes, String> {
     let version = version.unwrap_or_else(|| app.package_info().version.to_string());
     let saved = read_whats_new(&app).filter(|w| w.version == version).and_then(|w| w.notes);
     let found = ups(&app).found.lock().unwrap().as_ref().filter(|u| u.version == version).and_then(|u| u.body.clone());
-    let notes = match saved.or(found).filter(|n| !n.trim().is_empty()) {
+    let notes = match saved.or(found).filter(|n| !n.trim().is_empty()).or_else(|| bundled_notes(&version)) {
         Some(n) => Some(n),
         None => fetch_notes(&version).await?,
     };
@@ -461,12 +476,22 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_notes_are_scoped_to_the_release() {
+        let notes = super::bundled_notes("1.0.2").unwrap();
+        assert!(notes.starts_with("Added\n- Twinfold"));
+        assert!(notes.contains("restore points") && notes.contains("Nimloft"));
+        assert!(notes.contains("No folder pairs yet"));
+        assert!(!notes.contains("###") && !notes.contains("1.0.1"));
+        assert!(super::bundled_notes("0.0.1").is_none());
+    }
+
     /// Needs the internet: `cargo test -p twinfold-app -- --ignored`.
     #[test]
     #[ignore]
     fn fetches_published_release_notes() {
-        let notes = tauri::async_runtime::block_on(super::fetch_notes("0.2.1")).unwrap().unwrap();
-        assert!(notes.contains("Check for updates to the tray menu"), "{notes}");
+        let notes = tauri::async_runtime::block_on(super::fetch_notes("1.0.1")).unwrap().unwrap();
+        assert!(notes.contains("web view"), "{notes}");
         let missing = tauri::async_runtime::block_on(super::fetch_notes("0.0.1"));
         assert!(missing.is_err(), "{missing:?}");
     }
