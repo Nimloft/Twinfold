@@ -76,6 +76,14 @@ twinfold-cli export settings.json  save every pair and setting to a file
 twinfold-cli import settings.json  add the pairs from such a file
 ```
 
+## Privacy
+
+Your files and folder pairs stay on your PC and your own drives. The [privacy policy](https://nimloft.com/privacy#more-apps) lists everything Twinfold connects to.
+
+## How it's made
+
+AI tools write most of Nimloft's code. We decide what each app should do and test it by hand on real PCs, which has taken hundreds of hours across our apps so far. If something doesn't work as it should, open an [issue](https://github.com/Nimloft/Twinfold/issues).
+
 ## Development
 
 Needs Rust (MSVC toolchain) and Node.
