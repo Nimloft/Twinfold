@@ -16,7 +16,7 @@
 ## What it does
 
 - **Folder pairs:** pick two folders, such as your Pictures folder and a backup drive, and choose how changes flow.
-- **Preview first:** see every copy, rename and delete before anything happens, and untick what you don't want.
+- **Preview first:** see every copy, rename and delete before anything happens, step by step or grouped by folder, and untick what you don't want.
 - **Runs by itself:** on a schedule (even when Twinfold is closed), when the backup drive is plugged in, or in real time as files change.
 - **Safe by default:**
   - the first run never deletes anything
@@ -25,12 +25,12 @@
 - **Restore:** browse old versions of any file and put one back in a click.
 - **Check your backup:** compare file contents byte for byte to catch corruption and failing drives.
 - **Conflicts:** when a file changed on both sides, choose which copy to keep, or keep both.
-- **Overview:** every pair at a glance, with warnings for missed runs, stale backups and full drives.
+- **Overview:** every pair at a glance, with warnings for failed or missed runs, runs waiting for your review, stale backups and full drives.
 - **Fast:** copies several files at once, shows speed and time left, can be paused, and finishes an interrupted large copy where it stopped.
 - **Copies files in use:** open files, such as an Outlook data file, can be copied from a shadow copy of the drive.
 - **Follows your backup drive** when it comes back under a different drive letter.
 - **Switching from SyncToy:** import your SyncToy folder pairs in a few clicks, and move all your settings to another PC with export and import.
-- **More control:** size and date limits, and commands to run before or after each sync.
+- **More control:** size and date limits, an offer to leave out build and dependency folders such as `node_modules`, and commands to run before or after each sync.
 - **Updates itself:** signed updates install with one click, or automatically.
 
 <p align="center">
@@ -41,7 +41,23 @@
 
 Enter comma-separated **Sync profiles** when editing a pair. The sidebar runs all active pairs in the selected profile. A pair can belong to multiple profiles.
 
+### When a run needs your review
+
+If a scheduled or automatic run would delete an unusually large share of a folder, or the changes look like ransomware, Twinfold copies the new files and holds back the rest. Overview and the tray icon show that the pair needs attention.
+
+Open the pair and choose **Preview**. The warning names the folders that would lose files. Open a folder to look inside, untick anything you want to keep, then run it.
+
+<p align="center">
+  <img src="docs/screenshots/review-dark.png" alt="A held run: a large delete warning above the changes grouped by folder, with a deleted folder marked as no longer on the left" width="820">
+</p>
+
+Twinfold can also send a Windows notification. If Windows is blocking them, **Settings** says so and links to the page that turns them on.
+
+### Automatic runs
+
 Under **Also run automatically**, set idle time, power and Windows network requirements. Scheduled runs skip an occurrence if a requirement is unmet. Drive and real-time runs check again every minute. Manual runs ignore these requirements.
+
+### Filters and options
 
 Under **Filters and options** you can adjust the following settings.
 
@@ -91,7 +107,7 @@ Needs Rust (MSVC toolchain) and Node.
 ```
 npm install
 npm run dev               run the app
-npm test                  engine and status tests
+npm test                  engine and front-end tests
 node scripts/serve.mjs    UI only, in a browser, with a mock backend
 ```
 

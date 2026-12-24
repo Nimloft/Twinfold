@@ -53,10 +53,22 @@
     archiveFiles.push({ side: 'right', version, archived_at: `${version.slice(0, 10)}T01:30:12`, rel, size, mtime: at.getTime() - 3 * 86400e3 });
   }
   archiveFiles.sort((a, b) => b.archived_at.localeCompare(a.archived_at));
-  // ?shot=main|preview|history sets up a tidy, healthy example for README screenshots.
+  // ?shot=overview|preview|review|restore|settings|history sets up a tidy example for screenshots.
+  // Only review (a run held back by a large delete) and settings (notifications blocked) show a problem.
   // Without it, Photos backup is a daily schedule that stopped running a week ago.
   const shot = new URLSearchParams(location.search).get('shot');
   pairs[0].last_run.at = shot ? iso(10.5 * 3600e3) : iso(7 * 86400e3 + 11 * 3600e3);
+  if (shot) pairs[1].last_run = { at: iso(26 * 3600e3), ok: true, summary: '12 copied (4.1 MB)' };
+  const largeDelete = 'This run would delete 412 of the 1,240 files on the right (33%), more than this pair\'s limit of 25%. Deleted from: Old phone (380), Screenshots (32). No longer on the left: Old phone.';
+  if (shot === 'review') pairs[0].last_run = { at: iso(10.5 * 3600e3), ok: false, summary: `New files only: 46 copied (168.4 MB). The rest needs your review. ${largeDelete}` };
+  const many = (n, op) => Array.from({ length: n }, (_, i) => ({ expect: null, target: 'right', ...op(i + 1) }));
+  const reviewOps = [
+    ...many(6, (i) => ({ action: 'rename', rel: `2025/Wedding/ceremony-00${i}.jpg`, from_rel: `2025/Wedding/DSC_000${i}.jpg`, size: 6_220_100, reason: 'renamed' })),
+    ...many(8, (i) => ({ action: 'copy', rel: `Edits/cover-${i}.psd`, size: 88_120_200, reason: 'changed' })),
+    ...many(380, (i) => ({ action: 'delete', rel: `Old phone/IMG_${1000 + i}.jpg`, size: 3_100_000, reason: 'deleted' })),
+    ...many(32, (i) => ({ action: 'delete', rel: `Screenshots/receipt-${i}.png`, size: 220_121, reason: 'deleted' })),
+    { action: 'rmdir', target: 'right', rel: 'Old phone', size: 0, reason: 'deleted', expect: null },
+  ].map((o, id) => ({ id, ...o }));
   let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const day = (n, h = 0, m = 0) => { const d = new Date(now); d.setDate(d.getDate() - n); d.setHours(h, m, 12, 0); return d.toISOString(); };
@@ -137,7 +149,7 @@
     get_history: ({ id }) => (id === 'p1' ? { entries: structuredClone(history), missed: missedDays } : { entries: [], missed: [] }),
     scheduler_info: () => ({ task_exe: 'C:\\Users\\you\\AppData\\Local\\Twinfold\\scheduled\\Twinfold.exe', from_build_folder: true }),
     test_notification: () => {},
-    notifications_blocked: () => (shot ? null : 'Notifications are turned off in Windows for every app.'),
+    notifications_blocked: () => (shot && shot !== 'settings' ? null : 'Notifications are turned off in Windows for every app.'),
     open_notification_settings: () => {},
     find_build_folders: async ({ path }) => { await wait(300); return /project|code/i.test(path) ? [['node_modules', 14], ['target', 3]] : []; },
     update_status: () => ({ ...updates }),
@@ -172,10 +184,12 @@
     copy_in_use_as_admin: async ({ items }) => { await wait(900); return { counts: { copied: items.length, created: 0, renamed: 0, deleted: 0 }, errors: [], failure: null }; },
     preview: async ({ id }) => {
       await wait(500);
+      if (shot === 'review') return { pair_id: id, mode: 'echo', left_root: '', right_root: '', created_at: new Date().toISOString(), has_history: true,
+        left_count: 874, right_count: 1_240, ops: structuredClone(reviewOps), delete_alert: largeDelete, skipped: [], warnings: [], held: 0, notes: [] };
       const extra = id === 'p1' && !shot ? Array.from({ length: 240 }, (_, i) => ({ id: ops.length + i, expect: null, action: 'copy', target: 'right',
         rel: `Projects/site/${i % 3 ? 'node_modules' : 'target'}/pkg${i}/index.js`, size: 2_000 + i, reason: 'new' })) : [];
       return { pair_id: id, mode: pairs.find((p) => p.id === id).mode, left_root: '', right_root: '', created_at: new Date().toISOString(),
-        has_history: id !== 'p3', left_count: 18_204, right_count: 18_111, ops: [...structuredClone(ops), ...extra],
+        has_history: id !== 'p3', left_count: 18_204, right_count: 18_111, ops: [...structuredClone(ops).filter((o) => shot !== 'preview' || o.conflict?.choice !== 'undecided'), ...extra],
         delete_alert: id === 'p2' && !shot ? 'This run would delete 6,412 of the 18,111 files on the right (35%), more than this pair\'s limit of 25%.' : null,
         skipped: [{ rel: 'Albums/notes.txt', note: 'Changed on the right only; Echo doesn\'t copy right to left' }],
         warnings: id === 'p2' && !shot ? ['Left: Couldn\'t read Private: Access is denied. (os error 5)'] : [],
@@ -217,6 +231,9 @@
       if (shot === 'preview') { click('[data-id=p2]'); click('[data-act=preview]'); }
       if (shot === 'history') { click('[data-id=p1]'); click('[data-act=tab-history]'); }
       if (shot === 'overview') click('#overviewBtn');
+      if (shot === 'review') { click('[data-id=p1]'); click('[data-act=preview]'); }
+      if (shot === 'restore') { click('[data-id=p1]'); click('[data-act=tab-restore]'); }
+      if (shot === 'settings') click('#openSettings');
     }, 200));
   }
 
