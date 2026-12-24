@@ -222,7 +222,7 @@ impl Runner {
         let settings = store.load_settings();
         let summary = report.summary();
         if !report.ok() && settings.notify_problems {
-            notify::show(&format!("{} didn't sync", pair.name), &summary);
+            notify::show(&crate::problem_title(pair, &report), &summary);
         } else if report.ok() && trigger == "drive" {
             notify::show(
                 &format!("{} is backed up", pair.name),
@@ -232,6 +232,8 @@ impl Runner {
             notify::show(&format!("{} synced", pair.name), &summary);
         }
         let _ = self.app.emit("auto-run", AutoRunEvent { pair_id: pair.id.clone(), trigger, done: true, summary: Some(summary) });
+        let app = self.app.clone();
+        std::thread::spawn(move || crate::check_health(&app));
     }
 }
 

@@ -4,6 +4,21 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+### Added
+- The preview groups long lists by folder, with the copies, renames and deletes in each. Open a folder to look inside, or untick it to leave it out. Folders that are no longer on the other side are marked.
+- Twinfold notices files that look encrypted when their earlier versions or originals didn't, even if they kept their names.
+- A new folder pair offers to exclude build and dependency folders, such as `node_modules`, when it finds any.
+- Settings says when Windows is blocking Twinfold's notifications, with a button to open the Windows page that turns them on.
+
+### Changed
+- When a large delete or suspicious changes block a scheduled or automatic run, Twinfold still copies new files. Deletes, renames, replacements and suspicious new files wait until you've reviewed the preview.
+- The large delete warning names the folders it affects and says how much is in build or dependency folders. It no longer counts steps you've unticked.
+- The tray icon's tooltip mentions pairs whose last run failed or was blocked.
+
+### Fixed
+- Rebuilt or newly added files such as `name.dll.lib` no longer pause a sync as possible ransomware. An added extension now counts only when the longer name is new and the original file is gone.
+- Overview now flags a pair whose last run failed or was blocked, and shows why, instead of saying everything looks fine.
+
 ## [1.0.2] - 2026-12-21
 
 ### Added

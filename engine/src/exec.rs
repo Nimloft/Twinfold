@@ -50,6 +50,9 @@ pub struct Counts {
     pub deleted: usize,
 }
 
+/// Starts the summary of a run that only copied new files.
+pub const HELD_PREFIX: &str = "New files only: ";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunReport {
     pub pair_id: String,
@@ -64,6 +67,9 @@ pub struct RunReport {
     pub warnings: Vec<String>,
     /// Set when the run couldn't start at all (missing folder, bad filter...).
     pub failure: Option<String>,
+    /// Set when a safety check blocked the run, so only new files were copied.
+    #[serde(default)]
+    pub held: Option<String>,
     pub cancelled: bool,
 }
 
@@ -81,6 +87,7 @@ impl RunReport {
             errors: vec![],
             warnings: vec![],
             failure: None,
+            held: None,
             cancelled: false,
         }
     }
@@ -92,7 +99,7 @@ impl RunReport {
     }
 
     pub fn ok(&self) -> bool {
-        self.failure.is_none() && self.errors.is_empty() && !self.cancelled
+        self.failure.is_none() && self.held.is_none() && self.errors.is_empty() && !self.cancelled
     }
 
     pub fn summary(&self) -> String {
@@ -122,6 +129,9 @@ impl RunReport {
         let mut s = if parts.is_empty() { "Already in sync".to_string() } else { parts.join(", ") };
         if self.cancelled {
             s = format!("Cancelled — {s}");
+        }
+        if let Some(why) = &self.held {
+            s = format!("{HELD_PREFIX}{s}. The rest needs your review. {why}");
         }
         s
     }

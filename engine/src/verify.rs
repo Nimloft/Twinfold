@@ -215,6 +215,7 @@ pub fn retry_plan(pair: &FolderPair, items: &[(String, Side)]) -> Result<Plan, S
         warnings: vec![],
         delete_alert: None,
         change_alert: None,
+        suspicious: vec![],
         held: 0,
         notes: vec![],
     })
@@ -265,6 +266,7 @@ pub fn repair_plan(pair: &FolderPair, rels: &[String], from: Side) -> Result<Pla
         warnings: vec![],
         delete_alert: None,
         change_alert: None,
+        suspicious: vec![],
         held: 0,
         notes: vec![],
     })

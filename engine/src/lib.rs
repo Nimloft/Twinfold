@@ -1,6 +1,8 @@
 //! Twinfold's sync engine: scan both folders, compare against the last snapshot,
 //! plan (preview), then execute and take a new snapshot.
 
+mod build_dirs;
+mod content;
 mod protection;
 mod points;
 pub use points::{restore_point, restore_points, RestorePoint};
@@ -19,14 +21,15 @@ mod store;
 mod synctoy;
 mod verify;
 
-pub use exec::{conflict_copy_name, execute, is_paused, set_paused, Counts, OpError, Progress, RunReport, IN_USE, RESUME_MIN};
+pub use build_dirs::{find_build_dirs, in_build_dir, BUILD_DIRS};
+pub use exec::{conflict_copy_name, execute, is_paused, set_paused, Counts, OpError, Progress, RunReport, HELD_PREFIX, IN_USE, RESUME_MIN};
 pub use filter::Filter;
 pub use chrono::NaiveDateTime;
 pub use health::{missed_runs, now_local, overdue, parse_local, HistoryEntry, Overdue, GRACE_MINUTES};
 pub use model::*;
 pub use plan::{plan, quick_equal, MTIME_TOLERANCE_MS};
 pub use scan::{scan, Entry, Tree};
-pub use state::{SnapEntry, Snapshot};
+pub use state::{Review, SnapEntry, Snapshot};
 pub use restore::{archived_files, restore_file, ArchiveListing, ArchivedFile, RestoreTo, ARCHIVE_LIST_LIMIT};
 pub use drives::{current_paths, drive_of, relocated};
 pub use hooks::{after_sync, before_sync, HOOK_TIMEOUT};
@@ -34,7 +37,7 @@ pub use store::{drives_of, validate_pair, ImportSummary, PairLock, SettingsExpor
 pub use synctoy::{parse_synctoy, synctoy_data_path, SyncToyPair};
 pub use verify::{repair_plan, retry_plan, verify, VerifyProgress, VerifyReport};
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -89,8 +92,10 @@ pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
         }
     }
     let mut plan = plan(pair, &left, &right, &snap);
-    plan.delete_alert = delete_alert(pair, &plan);
-    plan.change_alert = protection::alert(pair, &plan, &snap);
+    plan.delete_alert = delete_alert(pair, &plan, snap.review);
+    let found = protection::inspect(pair, &plan, &snap, &left, &right);
+    plan.change_alert = found.alert;
+    plan.suspicious = found.suspicious;
     plan.notes = notes;
     if plan.held > 0 {
         plan.notes.push(format!(
@@ -103,25 +108,74 @@ pub fn preview(pair: &FolderPair, store: &Store) -> Result<Plan, String> {
 }
 
 /// Spots a run that would delete a large share of one side, e.g. because a folder
-/// was moved or a filter changed. The preview shows it; unattended runs stop.
-pub fn delete_alert(pair: &FolderPair, plan: &Plan) -> Option<String> {
+/// was moved or a filter changed. The preview shows it; unattended runs only copy new files.
+/// While an earlier blocked run is waiting for review, the share is of the files there were then.
+pub fn delete_alert(pair: &FolderPair, plan: &Plan, review: Option<Review>) -> Option<String> {
     let limit = pair.options.max_delete_percent;
     if limit == 0 {
         return None;
     }
-    for (side, total) in [(Side::Left, plan.left_count), (Side::Right, plan.right_count)] {
+    let then = |now: usize, side: fn(Review) -> usize| review.map_or(now, |r| side(r).min(now));
+    let totals = [(Side::Left, then(plan.left_count, |r| r.left)), (Side::Right, then(plan.right_count, |r| r.right))];
+    for (side, total) in totals {
         let n = plan.ops.iter().filter(|o| o.action == Action::Delete && o.target == side).count();
         if n >= MASS_DELETE_MIN && n * 100 > total.max(1) * limit as usize {
             let pct = n * 100 / total.max(1);
             return Some(format!(
                 "This run would delete {} of the {} files on the {side} ({pct}%), more than this pair's \
-                 limit of {limit}%.",
+                 limit of {limit}%.{}",
                 count(n),
-                count(total)
+                count(total),
+                describe_deletes(plan, side)
             ));
         }
     }
     None
+}
+
+/// What a large delete is made of: the biggest top-level folders, those that are going
+/// altogether, and how much of it can be rebuilt.
+fn describe_deletes(plan: &Plan, side: Side) -> String {
+    let mut folders = BTreeMap::<&str, usize>::new();
+    let mut gone = vec![];
+    let mut build = 0;
+    for op in plan.ops.iter().filter(|o| o.target == side) {
+        match (op.action, op.rel.split_once('/')) {
+            (Action::Delete, Some((top, _))) => {
+                *folders.entry(top).or_default() += 1;
+                build += usize::from(in_build_dir(&op.rel));
+            }
+            (Action::Rmdir, None) => gone.push(op.rel.as_str()),
+            _ => {}
+        }
+    }
+    let list = |mut names: Vec<String>, total: usize| {
+        names.truncate(3);
+        if total > 3 {
+            names.push(format!("{} more", total - 3));
+        }
+        names.join(", ")
+    };
+    let mut top: Vec<(&str, usize)> = folders.iter().map(|(k, n)| (*k, *n)).collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    gone.retain(|g| folders.contains_key(g));
+    gone.sort_by_key(|g| std::cmp::Reverse(folders[g]));
+    let mut out = String::new();
+    if !top.is_empty() {
+        let names = top.iter().map(|(k, n)| format!("{k} ({})", count(*n))).collect();
+        out += &format!(" Deleted from: {}.", list(names, top.len()));
+    }
+    if !gone.is_empty() {
+        out += &format!(
+            " No longer on the {}: {}.",
+            side.other(),
+            list(gone.iter().map(|g| g.to_string()).collect(), gone.len())
+        );
+    }
+    if build > 0 {
+        out += &format!(" {} of them are in build or dependency folders.", count(build));
+    }
+    out
 }
 
 /// Executes `plan` (minus the `excluded` step ids) and records the new snapshot.
@@ -133,6 +187,57 @@ pub fn run(
     progress: &mut dyn FnMut(&Progress),
     cancel: &AtomicBool,
 ) -> RunReport {
+    run_held(pair, plan, excluded, store, progress, cancel, None)
+}
+
+/// The steps of a blocked plan that can't lose anything: copies of files the other side
+/// doesn't have, and the folders for them. Suspicious ones are left out too.
+fn is_safe(op: &Op, suspicious: &HashSet<usize>) -> bool {
+    match op.action {
+        Action::Copy => op.expect.is_none() && op.conflict.is_none() && !suspicious.contains(&op.id),
+        Action::Mkdir => true,
+        Action::Rename | Action::Delete | Action::Rmdir => false,
+    }
+}
+
+/// Runs a plan nobody has looked at. If a safety check blocks it, only new files are copied
+/// and the rest waits for review.
+pub fn run_unreviewed(
+    pair: &FolderPair,
+    plan: &Plan,
+    store: &Store,
+    progress: &mut dyn FnMut(&Progress),
+    cancel: &AtomicBool,
+    allow_mass_delete: bool,
+) -> RunReport {
+    let deletes = plan.delete_alert.as_ref().filter(|_| !allow_mass_delete);
+    if plan.change_alert.is_none() && deletes.is_none() {
+        return run(pair, plan, &HashSet::new(), store, progress, cancel);
+    }
+    let suspicious = plan.suspicious.iter().copied().collect();
+    let excluded: HashSet<usize> = plan.ops.iter().filter(|o| !is_safe(o, &suspicious)).map(|o| o.id).collect();
+    let copies = plan.ops.iter().any(|o| o.action == Action::Copy && !excluded.contains(&o.id));
+    if !copies {
+        return RunReport::failed(&pair.id, &pair.name, match (&plan.change_alert, deletes) {
+            (Some(alert), _) => alert.clone(),
+            (None, Some(alert)) => mass_delete_stop(alert),
+            (None, None) => unreachable!("checked above"),
+        });
+    }
+    let why: Vec<&str> = plan.change_alert.iter().chain(deletes).map(String::as_str).collect();
+    run_held(pair, plan, &excluded, store, progress, cancel, Some(why.join(" ")))
+}
+
+/// `held` says why `excluded` was left out of a run that a safety check blocked.
+fn run_held(
+    pair: &FolderPair,
+    plan: &Plan,
+    excluded: &HashSet<usize>,
+    store: &Store,
+    progress: &mut dyn FnMut(&Progress),
+    cancel: &AtomicBool,
+    held: Option<String>,
+) -> RunReport {
     let _lock = match store.lock_pair(&pair.id) {
         Ok(lock) => lock,
         Err(e) => return RunReport::failed(&pair.id, &pair.name, e),
@@ -140,18 +245,31 @@ pub fn run(
     let (pair, _) = follow_drives(pair, store);
     let pair = &pair;
     set_paused(false);
-    if pair.options.archive && pair.options.restore_points {
+    // Copying new files replaces nothing, so there's nothing to go back to.
+    if held.is_none() && pair.options.archive && pair.options.restore_points {
         if let Err(e) = points::capture(pair, plan, excluded, progress, cancel) {
             return RunReport::failed(&pair.id, &pair.name, format!("Could not save a restore point. Sync stopped. {e}"));
         }
     }
     let mut report = execute(pair, plan, excluded, progress, cancel);
+    report.held = held;
     set_paused(false);
     store.remember_drives(pair);
     if report.ok() { points::prune(pair, &mut report); }
     match scan_both(pair) {
         Ok((left, right)) => {
-            let next = Snapshot::refresh(&history(pair, store), &left, &right);
+            let old = history(pair, store);
+            let mut next = Snapshot::refresh(&old, &left, &right);
+            if report.held.is_some() {
+                let now = Review { left: plan.left_count, right: plan.right_count, files: old.file_count() };
+                next.review = Some(old.review.map_or(now, |r| Review {
+                    left: r.left.min(now.left),
+                    right: r.right.min(now.right),
+                    files: r.files.min(now.files),
+                }));
+            } else if report.ok() && excluded.is_empty() {
+                next.review = None;
+            }
             if let Err(e) = store.save_snapshot(&pair.id, &next) {
                 report.warnings.push(format!("Couldn't save sync history: {e}"));
             }
@@ -162,7 +280,7 @@ pub fn run(
 }
 
 /// Preview + run in one go, for "Run" without a preview, scheduled runs and the command
-/// line. Nobody sees this preview, so a run that trips the mass-delete check stops.
+/// line. Nobody sees this preview, so a run that trips a safety check only copies new files.
 pub fn sync_now(
     pair: &FolderPair,
     store: &Store,
@@ -190,11 +308,7 @@ pub fn sync_now_with(
         }
     };
     let mut report = match preview(pair, store) {
-        Ok(plan) if plan.change_alert.is_some() => RunReport::failed(&pair.id, &pair.name, plan.change_alert.unwrap()),
-        Ok(plan) => match &plan.delete_alert {
-            Some(alert) if !allow_mass_delete => RunReport::failed(&pair.id, &pair.name, mass_delete_stop(alert)),
-            _ => run(pair, &plan, &HashSet::new(), store, progress, cancel),
-        },
+        Ok(plan) => run_unreviewed(pair, &plan, store, progress, cancel, allow_mass_delete),
         Err(e) => RunReport::failed(&pair.id, &pair.name, e),
     };
     report.warnings.extend(before);

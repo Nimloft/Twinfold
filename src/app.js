@@ -26,9 +26,9 @@ const S = {
 };
 
 // Folders that can be rebuilt or re-downloaded, so backups usually skip them.
+// Keep in step with engine/src/build_dirs.rs.
 const BUILD_DIRS = ['node_modules', 'target', 'dist', 'obj', '__pycache__', '.venv', 'venv', '.gradle', '.next', '.nuxt', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache'];
 const JUNK_FILES = ['*.tmp', '~$*', 'Thumbs.db', 'desktop.ini', '.DS_Store'];
-const needsAttention = (h) => !!(h && (h.overdue || h.problem || h.warnings?.length));
 const PAGE = 400;
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -54,7 +54,7 @@ function describeSchedule(s) {
 const CLOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/></svg>';
 
 function view(id) {
-  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, report: null, error: null, previewing: false, tab: 'sync', history: null, archive: null, archiveQuery: '', archiveLimit: 100 };
+  if (!S.views[id]) S.views[id] = { plan: null, excluded: new Set(), filter: 'all', search: '', limit: PAGE, byFolder: false, folder: '', report: null, error: null, previewing: false, tab: 'sync', history: null, archive: null, archiveQuery: '', archiveLimit: 100 };
   return S.views[id];
 }
 const current = () => S.pairs.find((p) => p.id === S.selected);
@@ -188,6 +188,7 @@ function render() {
   if (S.selected === 'overview') return (main.innerHTML = renderOverview());
   const p = current();
   main.innerHTML = p ? renderPair(p) : renderEmpty();
+  for (const box of main.querySelectorAll('[data-some]')) box.indeterminate = true;
 }
 
 function renderEmpty() {
@@ -409,7 +410,7 @@ const selectedCount = (v) => (v.plan ? v.plan.ops.length - v.excluded.size : 0);
 function visibleOps(v) {
   const f = FILTERS[v.filter] || FILTERS.all;
   const q = v.search.trim().toLowerCase();
-  return v.plan.ops.filter((o) => f.test(o) && (!q || o.rel.toLowerCase().includes(q) || (o.from_rel || '').toLowerCase().includes(q)));
+  return v.plan.ops.filter((o) => f.test(o) && inFolder(o, v.folder) && (!q || o.rel.toLowerCase().includes(q) || (o.from_rel || '').toLowerCase().includes(q)));
 }
 
 // A conflict that won't copy anything: undecided, or Echo/Contribute keeping the right copy.
@@ -450,7 +451,7 @@ function renderPlan(v) {
   if (!plan.has_history) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">First run for this pair: nothing will be deleted. From the next run on, Twinfold remembers what both folders looked like and can follow deletes and renames.</div></div>`);
   for (const n of plan.notes || []) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow">${esc(n)}</div></div>`);
   if (plan.change_alert) banners.push(`<div class="banner error"><div class="grow"><b>Sync paused.</b> ${esc(plan.change_alert)}</div></div>`);
-  if (plan.delete_alert) banners.push(`<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>Large delete.</b> ${esc(plan.delete_alert)} Check the Deletes below before running. Scheduled runs of this pair stop rather than do this.</div></div>`);
+  if (plan.delete_alert) banners.push(`<div class="banner error"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>Large delete.</b> ${esc(plan.delete_alert)} Check the Deletes below before running. Until you've run it from here, scheduled runs of this pair only copy new files.</div></div>`);
   const build = buildFolderSteps(plan.ops, current());
   if (build) banners.push(`<div class="banner info"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2V11M8 5v.2"/></svg><div class="grow"><b>${build.count.toLocaleString()} of these steps are inside build or dependency folders</b> (${build.names.map((n) => `<code>${esc(n)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them. Copies already on the other side are left alone.
     <div class="banner-actions"><button class="btn" data-act="exclude-build" data-names="${esc(build.names.join('|'))}">Exclude these folders and preview again</button></div></div></div>`);
@@ -465,7 +466,9 @@ function renderPlan(v) {
   }
 
   const shown = visibleOps(v);
-  const page = shown.slice(0, v.limit);
+  const groups = v.byFolder ? groupByFolder(shown, v.excluded, v.folder) : [];
+  const page = v.byFolder ? groups.slice(0, v.limit) : shown.slice(0, v.limit);
+  const rows = v.byFolder ? groups.length : shown.length;
   const allOn = shown.length > 0 && shown.every((o) => !v.excluded.has(o.id));
   const chip = (key) => {
     const n = key === 'all' ? ops.length : ops.filter(FILTERS[key].test).length;
@@ -482,9 +485,14 @@ function renderPlan(v) {
     ${v.filter === 'skipped' ? renderSkips(plan.skipped) : `
     <div class="toolbar">
       <input type="search" id="opSearch" placeholder="Filter by path…" value="${esc(v.search)}" spellcheck="false">
+      <div class="seg" role="group" aria-label="Show">
+        <button data-act="by-folder" aria-pressed="${v.byFolder}" aria-selected="${v.byFolder}">Folders</button>
+        <button data-act="by-step" aria-pressed="${!v.byFolder}" aria-selected="${!v.byFolder}">Steps</button>
+      </div>
       <span class="sel">${selectedCount(v).toLocaleString()} of ${ops.length.toLocaleString()} steps selected · ${bytes(copyBytes)} to copy</span>
     </div>
-    <table class="ops">
+    ${v.folder ? `<nav class="crumbs" aria-label="Folder">${crumbs(v.folder)}</nav>` : ''}
+    ${v.byFolder ? renderGroups(page, allOn) : `<table class="ops">
       <colgroup><col class="c-check"><col class="c-act"><col><col class="c-size"><col class="c-why"></colgroup>
       <thead><tr>
         <th><input type="checkbox" id="toggleAll" ${allOn ? 'checked' : ''} aria-label="Select all shown"></th>
@@ -499,10 +507,36 @@ function renderPlan(v) {
           <td class="why">${o.conflict ? conflictCell(o, plan.mode) : whyCell(o)}</td>
         </tr>`).join('')}
       </tbody>
-    </table>
-    ${shown.length > page.length ? `<div class="more">Showing ${page.length.toLocaleString()} of ${shown.length.toLocaleString()} · <button class="link-btn" data-act="more">Show more</button></div>` : ''}
+    </table>`}
+    ${rows > page.length ? `<div class="more">Showing ${page.length.toLocaleString()} of ${rows.toLocaleString()} · <button class="link-btn" data-act="more">Show more</button></div>` : ''}
     ${!shown.length ? `<div class="more">Nothing matches.</div>` : ''}`}
   </div>`;
+}
+
+// Links back up from the folder being looked at.
+function crumbs(folder) {
+  const parts = folder.split('/');
+  return [`<button class="link-btn" data-folder="">All folders</button>`, ...parts.map((name, i) => i === parts.length - 1
+    ? `<b>${esc(name)}</b>` : `<button class="link-btn" data-folder="${esc(parts.slice(0, i + 1).join('/'))}">${esc(name)}</button>`)].join('<span aria-hidden="true">›</span>');
+}
+
+function renderGroups(groups, allOn) {
+  const n = (x) => (x ? x.toLocaleString() : '');
+  return `<table class="ops folders">
+      <colgroup><col class="c-check"><col><col class="c-num"><col class="c-num"><col class="c-num"><col class="c-size"></colgroup>
+      <thead><tr>
+        <th><input type="checkbox" id="toggleAll" ${allOn ? 'checked' : ''} aria-label="Select all shown"></th>
+        <th>Folder</th><th class="num">Copies</th><th class="num">Renames</th><th class="num">Deletes</th><th class="num">To copy</th>
+      </tr></thead>
+      <tbody>
+        ${groups.map((g) => `<tr class="${g.on ? '' : 'off'}">
+          <td><input type="checkbox" data-group="${esc(g.key)}" ${g.on === g.ids.length ? 'checked' : ''} ${g.on && g.on < g.ids.length ? 'data-some' : ''} aria-label="Include ${esc(g.name ?? 'files directly in this folder')}"></td>
+          <td class="rel">${g.path === null ? '<span class="muted">Files directly in this folder</span>' : `<button class="link-btn" data-folder="${esc(g.path)}">${esc(g.name)}</button>`}${g.gone ? ` <span class="pill bad">No longer on the ${g.gone}</span>` : ''}</td>
+          <td class="num">${n(g.copies)}</td><td class="num">${n(g.renames)}</td><td class="num ${g.deletes ? 'bad-text' : ''}">${n(g.deletes)}</td>
+          <td class="size">${g.bytes ? bytes(g.bytes) : ''}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>`;
 }
 
 // Steps inside folders like node_modules or target that the pair doesn't exclude yet.
@@ -579,7 +613,7 @@ function renderProgress() {
 }
 
 function renderReport(r, p) {
-  const ok = !r.failure && !r.errors.length && !r.cancelled;
+  const ok = !r.failure && !r.held && !r.errors.length && !r.cancelled;
   const icon = ok
     ? '<svg viewBox="0 0 16 16" style="color:var(--ok)"><path d="m3.5 8.5 3 3 6-7"/></svg>'
     : '<svg viewBox="0 0 16 16" style="color:var(--danger)"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.8v3.8M8 11v.2"/></svg>';
@@ -587,7 +621,7 @@ function renderReport(r, p) {
   const c = r.counts;
   const secs = (r.duration_ms / 1000).toFixed(1);
   return `<div class="panel report">
-    <h3>${icon}${r.cancelled ? 'Cancelled' : ok ? 'Done' : 'Finished with problems'}</h3>
+    <h3>${icon}${r.cancelled ? 'Cancelled' : ok ? 'Done' : r.held ? 'Only new files were copied' : 'Finished with problems'}</h3>
     <div class="muted" style="color:var(--muted)">${esc(p ? p.last_run?.summary ?? '' : '')} · ${secs}s</div>
     <div class="stats">
       <div class="stat"><b>${c.copied.toLocaleString()}</b><span>copied · ${bytes(r.bytes)}</span></div>
@@ -595,6 +629,8 @@ function renderReport(r, p) {
       <div class="stat"><b>${c.deleted.toLocaleString()}</b><span>deleted</span></div>
       <div class="stat"><b>${(r.errors.length + r.skipped.length).toLocaleString()}</b><span>failed or left alone</span></div>
     </div>
+    ${r.held ? `<div class="banner error"><div class="grow"><b>The rest needs your review.</b> ${esc(r.held)}
+      <div class="banner-actions"><button class="btn" data-act="preview" ${S.running ? 'disabled' : ''}>Preview what's left</button></div></div></div>` : ''}
     ${inUse(r).length ? `<div class="banner warn"><svg viewBox="0 0 16 16"><path d="M8 1.8 15 14H1z"/><path d="M8 6.3v3.4M8 11.6v.2"/></svg><div class="grow"><b>${inUse(r).length} file${inUse(r).length === 1 ? ' was' : 's were'} open in another program.</b> Twinfold can copy ${inUse(r).length === 1 ? 'it' : 'them'} from a shadow copy of the drive. Windows asks for administrator permission first.
       <div class="banner-actions"><button class="btn" data-act="copy-in-use" ${S.running ? 'disabled' : ''}>Copy files in use as administrator</button></div></div></div>` : ''}
     ${r.errors.length ? `<h4>Failed</h4><ul>${r.errors.slice(0, 200).map((e) => `<li><span class="rel">${esc(e.rel)}</span> — <span class="err">${esc(e.message)}</span></li>`).join('')}</ul>` : ''}
@@ -630,7 +666,7 @@ function renderRunAll() {
     <div class="panel">
       <table class="ops"><colgroup><col style="width:34px"><col style="width:28%"><col><col style="width:80px"></colgroup>
       <tbody>${reps.map((r) => {
-        const ok = !r.failure && !r.errors.length && !r.cancelled;
+        const ok = !r.failure && !r.held && !r.errors.length && !r.cancelled;
         const p = S.pairs.find((x) => x.id === r.pair_id);
         return `<tr><td><span class="dot ${ok ? 'ok' : 'bad'}" style="display:inline-block;margin-top:6px"></span></td>
           <td><button class="link-btn" style="font-weight:600;color:var(--text);padding:0" data-id="${esc(r.pair_id)}">${esc(r.pair_name)}</button></td>
@@ -647,7 +683,9 @@ async function doPreview(p) {
   render();
   try {
     v.plan = await api.invoke('preview', { id: p.id });
-    v.excluded = new Set(); v.filter = 'all'; v.search = ''; v.limit = PAGE;
+    v.excluded = new Set(); v.filter = 'all'; v.search = ''; v.limit = PAGE; v.folder = '';
+    // A long list is easier to check one folder at a time.
+    v.byFolder = v.plan.ops.length > 100;
   } catch (e) {
     v.plan = null; v.error = String(e);
   }
@@ -666,7 +704,15 @@ async function doRun(ids) {
       if (!(await confirmBox('Approve unusual changes?', plan.change_alert, 'Approve this run'))) return;
       approved[id] = plan.created_at;
     }
-    if (v.plan?.delete_alert && !(await confirmBox('Run this large delete?', `${v.plan.delete_alert} Deleted files go ${where}.`, 'Run anyway'))) return;
+    if (v.plan?.delete_alert) {
+      let text = v.plan.delete_alert;
+      if (v.excluded.size) {
+        // Some steps are unticked, so describe what's left of the delete.
+        const d = remainingDelete(v.plan, v.excluded, o.max_delete_percent ?? 25);
+        text = d && `This run would delete ${d.count.toLocaleString()} of the ${d.total.toLocaleString()} files on the ${d.side}. Deleted from: ${d.top.map((g) => `${g.name} (${g.deletes.toLocaleString()})`).join(', ')}.`;
+      }
+      if (text && !(await confirmBox('Run this large delete?', `${text} Deleted files go ${where}.`, 'Run anyway'))) return;
+    }
   }
   const excluded = {};
   for (const id of ids) {
@@ -692,7 +738,7 @@ async function doRun(ids) {
   if (ids.length > 1) S.runAllReports = reports;
   await loadPairs();
   if (ids.length > 1) {
-    const bad = reports.filter((r) => r.failure || r.errors.length).length;
+    const bad = reports.filter((r) => r.failure || r.held || r.errors.length).length;
     toast(bad ? `${bad} of ${reports.length} pairs had problems` : `All ${reports.length} pairs synced`);
   }
 }
@@ -753,6 +799,8 @@ function openPairDialog(p) {
   updateArchiveFields();
   $('.advanced:not(#scheduleSection):not(#autoSection):not(#hooksSection)').open = !!(o.include.length || o.exclude.length || o.archive || o.limit_mib || o.max_size || o.min_size || o.max_age_days || o.copy_in_use);
   $('#pairError').hidden = true;
+  buildCheck++;
+  $('#buildHint').hidden = true;
   $('#pairDialog').showModal();
   form.name.focus();
 }
@@ -787,6 +835,30 @@ function updateArchiveFields() {
   $('[data-archive]').hidden = !form.archive.checked;
 }
 
+// Offers to leave out node_modules and the like while a new pair is being set up.
+let buildCheck = 0;
+async function checkBuildFolders() {
+  const hint = $('#buildHint');
+  const turn = ++buildCheck;
+  hint.hidden = true;
+  if (editingId) return;
+  const paths = [form.left.value, form.mode.value === 'synchronize' && form.right.value].filter((x) => x && x.trim());
+  const found = new Map();
+  for (const path of paths) {
+    const list = await api.invoke('find_build_folders', { path: path.trim() }).catch(() => []);
+    for (const [name, n] of list) found.set(name, (found.get(name) || 0) + n);
+  }
+  // The folder changed or the dialog moved on while this was looking.
+  if (turn !== buildCheck || !$('#pairDialog').open) return;
+  const have = new Set(lines(form.exclude.value).map((x) => x.toLowerCase()));
+  const names = [...found.keys()].filter((x) => !have.has(x));
+  if (!names.length) return;
+  const count = names.reduce((a, x) => a + found.get(x), 0);
+  hint.innerHTML = `<div class="grow"><b>Found ${count.toLocaleString()} build or dependency folder${count === 1 ? '' : 's'}</b> (${names.map((x) => `<code>${esc(x)}</code>`).join(', ')}). They can be rebuilt or re-downloaded, so backups usually skip them.
+    <div class="banner-actions"><button class="btn" type="button" data-skip-build="${esc(names.join('|'))}">Exclude ${names.length === 1 ? 'it' : 'them'}</button></div></div>`;
+  hint.hidden = false;
+}
+
 // Adds a preset's patterns to the Exclude box, skipping ones already there.
 function addPreset(kind) {
   const have = lines(form.exclude.value);
@@ -812,6 +884,7 @@ function updateScheduleFields() {
 form.addEventListener('change', (e) => {
   if (e.target.name?.startsWith('sched_')) updateScheduleFields();
   if (e.target.name === 'archive') updateArchiveFields();
+  if (['left', 'right', 'mode'].includes(e.target.name)) checkBuildFolders();
   if (e.target.name?.startsWith('auto_')) updateAutoFields();
 });
 form.addEventListener('input', (e) => {
@@ -896,6 +969,12 @@ form.addEventListener('submit', async (e) => {
 form.addEventListener('click', async (e) => {
   const preset = e.target.closest('[data-preset]')?.dataset.preset;
   if (preset) return addPreset(preset);
+  const skip = e.target.closest('[data-skip-build]')?.dataset.skipBuild;
+  if (skip) {
+    form.exclude.value = [...lines(form.exclude.value), ...skip.split('|')].join('\n');
+    $('#buildHint').innerHTML = '<div class="grow">Those folders will be left out. You can change this under Filters and options.</div>';
+    return;
+  }
   const side = e.target.closest('[data-browse]')?.dataset.browse;
   if (!side) return;
   try {
@@ -903,6 +982,7 @@ form.addEventListener('click', async (e) => {
     if (picked) {
       form[side].value = picked;
       if (!form.name.value && side === 'left') form.name.value = picked.split(/[\\/]/).filter(Boolean).pop() || '';
+      checkBuildFolders();
     }
   } catch (err) {
     toast(String(err));
@@ -959,6 +1039,7 @@ $('#openSettings').addEventListener('click', async () => {
     return toast(String(e));
   }
   $('#settingsError').hidden = true;
+  await checkNotifications();
   $('#settingsDialog').showModal();
 });
 settingsForm.addEventListener('submit', async (e) => {
@@ -1236,7 +1317,20 @@ $('#whatsNewCard').addEventListener('click', (e) => {
 });
 api.invoke('whats_new').then(renderWhatsNew).catch(() => {});
 
-$('#testNotify').addEventListener('click', () => {
+// Windows drops blocked notifications without an error, so Settings has to say so.
+async function checkNotifications() {
+  const why = await api.invoke('notifications_blocked').catch(() => null);
+  $('#notifyBlocked').hidden = !why;
+  $('#notifyBlockedWhy').textContent = why || '';
+  return why;
+}
+$('#openNotifySettings').addEventListener('click', () => api.invoke('open_notification_settings').catch((e) => toast(String(e))));
+// Back from Windows Settings: they may be on now.
+window.addEventListener('focus', () => { if ($('#settingsDialog').open) checkNotifications(); });
+
+$('#testNotify').addEventListener('click', async () => {
+  // The warning above the button explains it.
+  if (await checkNotifications()) return $('#notifyBlocked').scrollIntoView({ block: 'nearest' });
   api.invoke('test_notification').then(() => toast('Sent. If nothing appeared, check Windows Settings → System → Notifications.')).catch((e) => toast(String(e)));
 });
 
@@ -1273,6 +1367,9 @@ main.addEventListener('click', async (e) => {
 
   const filter = e.target.closest('[data-filter]')?.dataset.filter;
   if (filter && p) { const v = view(p.id); v.filter = filter; v.limit = PAGE; return render(); }
+
+  const folder = e.target.closest('[data-folder]')?.dataset.folder;
+  if (folder !== undefined && p) { const v = view(p.id); v.folder = folder; v.limit = PAGE; return render(); }
 
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) {
@@ -1349,6 +1446,8 @@ main.addEventListener('click', async (e) => {
         toast(String(err));
       }
       return;
+    case 'by-folder':
+    case 'by-step': { const v = view(p.id); v.byFolder = act === 'by-folder'; v.limit = PAGE; return render(); }
     case 'more': { const v = view(p.id); v.limit += PAGE; return render(); }
     case 'forget':
       render();
@@ -1387,6 +1486,11 @@ main.addEventListener('change', (e) => {
   }
   if (e.target.id === 'toggleAll') {
     for (const o of visibleOps(v)) e.target.checked ? v.excluded.delete(o.id) : v.excluded.add(o.id);
+    return render();
+  }
+  if (e.target.dataset.group !== undefined) {
+    const g = groupByFolder(visibleOps(v), v.excluded, v.folder).find((x) => x.key === e.target.dataset.group);
+    for (const id of g?.ids || []) e.target.checked ? v.excluded.delete(id) : v.excluded.add(id);
     return render();
   }
   const id = e.target.dataset.op;
@@ -1453,7 +1557,7 @@ async function loadOverview() {
 function renderOverviewButton() {
   const btn = $('#overviewBtn');
   btn.classList.toggle('selected', S.selected === 'overview');
-  const bad = S.pairs.filter((p) => needsAttention(S.health[p.id])).length;
+  const bad = countAttention(S.pairs, S.health);
   $('#overviewDot').className = `dot ${bad ? 'warn' : S.pairs.length ? 'ok' : ''}`;
   $('#overviewMeta').textContent = !S.pairs.length ? 'Every pair at a glance' : bad ? `${bad} need${bad === 1 ? 's' : ''} attention` : 'Everything looks fine';
 }
@@ -1473,14 +1577,14 @@ function renderOverview() {
   const o = S.overview;
   if (o?.error) return renderError(o.error);
   const byId = Object.fromEntries((Array.isArray(o) ? o : []).map((x) => [x.pair_id, x]));
-  const bad = S.pairs.filter((p) => needsAttention(S.health[p.id])).length;
+  const bad = countAttention(S.pairs, S.health);
   const cards = S.pairs.map((p) => {
     const x = byId[p.id];
     const h = S.health[p.id];
     const busy = S.autoRun === p.id || (S.running && S.running.ids.includes(p.id));
     const state = busy ? ['busy', 'Syncing…'] : needsAttention(h) ? ['warn', 'Needs attention'] : !p.last_run ? ['', 'Never run'] : p.last_run.ok ? ['ok', 'OK'] : ['bad', 'Last run had problems'];
     const auto = [p.schedule?.enabled && describeSchedule(p.schedule), p.auto?.on_connect && 'When the drive is connected', p.auto?.watch && 'Real-time'].filter(Boolean);
-    const issues = [h?.overdue && `Missed ${h.overdue.missed} scheduled run${h.overdue.missed === 1 ? '' : 's'}`, h?.problem, ...(h?.warnings || [])].filter(Boolean);
+    const issues = [h?.overdue && `Missed ${h.overdue.missed} scheduled run${h.overdue.missed === 1 ? '' : 's'}`, h?.problem, ...(h?.warnings || []), !busy && lastRunFailed(p) && p.last_run.summary].filter(Boolean);
     const dest = x?.size ? x.size[p.mode === 'synchronize' ? 0 : 1] : null;
     return `<article class="ov-card ${state[0]}">
       <header>

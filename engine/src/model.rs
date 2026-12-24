@@ -473,6 +473,9 @@ pub struct Plan {
     pub delete_alert: Option<String>,
     #[serde(default)]
     pub change_alert: Option<String>,
+    /// Ids of steps that copy a suspicious new file. A blocked run leaves them out.
+    #[serde(default)]
+    pub suspicious: Vec<usize>,
     /// Files left alone because of the pair's size or date limits (both sides).
     #[serde(default)]
     pub held: usize,

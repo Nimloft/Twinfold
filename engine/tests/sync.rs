@@ -523,6 +523,46 @@ fn suspicious_replacements_and_new_extensions_stop_unattended_sync() {
 }
 
 #[test]
+fn rebuilt_files_with_a_longer_name_do_not_look_like_ransomware() {
+    let f = fx(Mode::Echo);
+    for i in 0..60 { put(&f.left, &format!("docs/{i}.txt"), "text", i); }
+    for i in 0..10 {
+        put(&f.left, &format!("{i}.dll"), "dll", i);
+        put(&f.left, &format!("{i}.dll.lib"), "lib", i);
+    }
+    f.run();
+    // A rebuild replaces files that were already there.
+    for i in 0..10 { put(&f.left, &format!("{i}.dll.lib"), "rebuilt", 100 + i); }
+    assert_eq!(f.preview().change_alert, None);
+    // New files next to originals that are still there.
+    for i in 0..10 { put(&f.left, &format!("{i}.dll.license"), "MIT", 200 + i); }
+    assert_eq!(f.preview().change_alert, None);
+    // Known files whose original was removed.
+    for i in 0..10 { fs::remove_file(f.left.join(format!("{i}.dll"))).unwrap(); }
+    for i in 0..10 { fs::remove_file(f.left.join(format!("{i}.dll.license"))).unwrap(); }
+    assert_eq!(f.preview().change_alert, None);
+}
+
+#[test]
+fn added_extensions_are_caught_in_every_mode_and_direction() {
+    for (mode, on_right) in [(Mode::Echo, false), (Mode::Contribute, false), (Mode::Synchronize, false), (Mode::Synchronize, true)] {
+        // Same contents (seen as a rename) and changed contents (a new file).
+        for body in ["good", "scrambled"] {
+            let f = fx(mode);
+            for i in 0..30 { put(&f.left, &format!("{i}.txt"), "good", i); }
+            f.run();
+            let side = if on_right { &f.right } else { &f.left };
+            for i in 0..5 {
+                fs::remove_file(side.join(format!("{i}.txt"))).unwrap();
+                put(side, &format!("{i}.txt.locked"), body, i);
+            }
+            let alert = f.preview().change_alert;
+            assert!(alert.as_deref().is_some_and(|a| a.contains(".locked")), "{mode:?} {on_right} {body}: {alert:?}");
+        }
+    }
+}
+
+#[test]
 fn restore_point_recovers_earlier_tree_without_touching_live_files() {
     let mut f = fx(Mode::Echo);
     put(&f.left, "folder/a.txt","first",0);

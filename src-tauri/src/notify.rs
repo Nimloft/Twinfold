@@ -46,3 +46,18 @@ pub fn show(title: &str, body: &str) {
     }
     let _ = toast.show();
 }
+
+/// Why Windows won't show Twinfold's notifications, or None if it will (or won't say).
+/// Showing a toast reports no error in that case, so this is the only way to tell.
+pub fn blocked() -> Option<&'static str> {
+    use windows::UI::Notifications::{NotificationSetting, ToastNotificationManager};
+    // Windows only knows about apps that are registered.
+    register(icon_path().as_ref());
+    let setting = ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into()).and_then(|n| n.Setting()).ok()?;
+    match setting {
+        NotificationSetting::Enabled => None,
+        NotificationSetting::DisabledForApplication => Some("Notifications from Twinfold are turned off in Windows."),
+        NotificationSetting::DisabledByGroupPolicy => Some("Your organisation's policy turns notifications off on this PC."),
+        _ => Some("Notifications are turned off in Windows for every app."),
+    }
+}

@@ -180,6 +180,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .hint-panel b { color: var(--text); }
 
 .banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); margin-bottom: 14px; font-size: 13.5px; }
+.banner[hidden] { display: none; }
 .banner.info { background: var(--accent-soft); }
 .banner.warn { background: var(--warn-soft); color: var(--text); }
 .banner.error { background: var(--danger-soft); }
@@ -208,6 +209,12 @@ table.ops col.c-check { width: 38px; }
 table.ops col.c-act { width: 150px; }
 table.ops col.c-size { width: 90px; }
 table.ops col.c-why { width: 30%; }
+table.ops col.c-num { width: 88px; }
+table.ops .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.folders .rel .link-btn { font: inherit; color: var(--text); font-weight: 600; padding: 0; text-align: left; }
+table.folders .pill { font-family: "Segoe UI", system-ui, sans-serif; margin-left: 6px; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.crumbs .link-btn { padding: 0; }
 .rel { font: 12.5px/1.45 "Cascadia Mono", Consolas, monospace; word-break: break-all; }
 .rel .from { color: var(--faint); display: block; }
 .act { display: inline-flex; align-items: center; gap: 6px; font-weight: 560; white-space: nowrap; }

@@ -113,11 +113,13 @@ struct Health {
     repairable: bool,
     /// Not about the schedule: no successful run for a while, a nearly full drive.
     warnings: Vec<String>,
+    /// The last run failed, was blocked or was cancelled. The run itself notified about it.
+    last_run_failed: bool,
 }
 
 impl Health {
     fn needs_attention(&self) -> bool {
-        self.overdue.is_some() || self.problem.is_some() || !self.warnings.is_empty()
+        self.overdue.is_some() || self.problem.is_some() || !self.warnings.is_empty() || self.last_run_failed
     }
 }
 
@@ -129,6 +131,7 @@ fn pair_health(store: &eng::Store, pair: &eng::FolderPair, settings: &eng::AppSe
         problem: None,
         repairable: false,
         warnings: backup::pair_warnings(store, pair, settings),
+        last_run_failed: pair.last_run.as_ref().is_some_and(|r| !r.ok),
     };
     if !pair.schedule.enabled {
         return h;
@@ -286,6 +289,18 @@ struct SchedulerInfo {
 #[tauri::command]
 fn scheduler_info() -> SchedulerInfo {
     SchedulerInfo { task_exe: task_exe().to_string_lossy().into_owned(), from_build_folder: is_build_output(&exe_path()) }
+}
+
+/// Why Windows won't show notifications, for Settings to explain. None if they work.
+#[tauri::command(async)]
+fn notifications_blocked() -> Option<&'static str> {
+    notify::blocked()
+}
+
+/// Opens the page of Windows Settings where notifications are turned on.
+#[tauri::command]
+fn open_notification_settings() -> Result<(), String> {
+    std::process::Command::new("explorer").arg("ms-settings:notifications").spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -552,7 +567,8 @@ async fn run(
             };
             let _ = emitter.emit("progress", event("scanning", None));
             // A previewed plan was seen (and any mass-delete warning confirmed) in the
-            // window. One made here wasn't, so it gets the same check as a scheduled run.
+            // window. One made here wasn't, so it gets the same checks as a scheduled run.
+            let reviewed = stored.contains_key(id) && excluded.contains_key(id);
             let plan = match stored.get(id) {
                 Some(p) if excluded.contains_key(id) => {
                     if p.change_alert.is_some() && approved.get(id) != Some(&p.created_at) {
@@ -561,15 +577,7 @@ async fn run(
                         Ok(p.clone())
                     }
                 }
-                _ => eng::preview(&pair, &store).and_then(|p| {
-                    if let Some(alert) = &p.change_alert {
-                        Err(alert.clone())
-                    } else if let Some(alert) = &p.delete_alert {
-                        Err(eng::mass_delete_stop(alert))
-                    } else {
-                        Ok(p)
-                    }
-                }),
+                _ => eng::preview(&pair, &store),
             };
             let plan = match plan {
                 Ok(p) => p,
@@ -583,20 +591,17 @@ async fn run(
             };
             let skip: HashSet<usize> = excluded.get(id).map(|v| v.iter().copied().collect()).unwrap_or_default();
             let mut last = Instant::now() - Duration::from_secs(1);
-            let report = eng::run(
-                &pair,
-                &plan,
-                &skip,
-                &store,
-                &mut |p: &eng::Progress| {
-                    if last.elapsed() >= Duration::from_millis(60) || p.done == p.total {
-                        last = Instant::now();
-                        let _ = emitter.emit("progress", event("copying", Some(p)));
-                    }
-                },
-                &cancel,
-            );
-            let mut report = report;
+            let mut on_progress = |p: &eng::Progress| {
+                if last.elapsed() >= Duration::from_millis(60) || p.done == p.total {
+                    last = Instant::now();
+                    let _ = emitter.emit("progress", event("copying", Some(p)));
+                }
+            };
+            let mut report = if reviewed {
+                eng::run(&pair, &plan, &skip, &store, &mut on_progress, &cancel)
+            } else {
+                eng::run_unreviewed(&pair, &plan, &store, &mut on_progress, &cancel, false)
+            };
             report.warnings.extend(before);
             if !pair.options.after_run.trim().is_empty() {
                 let _ = emitter.emit("progress", event("after", None));
@@ -614,6 +619,19 @@ async fn run(
     let health_app = app.clone();
     std::thread::spawn(move || check_health(&health_app));
     result
+}
+
+/// Title of the notification for a run that didn't go well.
+fn problem_title(pair: &eng::FolderPair, report: &eng::RunReport) -> String {
+    let what = if report.held.is_some() { "needs your review" } else { "didn't sync" };
+    format!("{} {what}", pair.name)
+}
+
+/// Build and dependency folders inside a folder someone is about to back up.
+#[tauri::command]
+async fn find_build_folders(path: String) -> Result<Vec<(String, usize)>, String> {
+    let find = move || eng::find_build_dirs(std::path::Path::new(&path), Duration::from_secs(3));
+    tauri::async_runtime::spawn_blocking(find).await.map_err(|e| e.to_string())
 }
 
 // ---------- headless mode (scheduled tasks) ----------
@@ -640,7 +658,7 @@ fn run_headless(target: Option<&str>) -> i32 {
         forecast::sample(&store, &pair);
         let _ = store.record_run(&report, "schedule");
         if !report.ok() && settings.notify_problems {
-            notify::show(&format!("{} didn't sync", pair.name), &report.summary());
+            notify::show(&problem_title(&pair, &report), &report.summary());
         } else if report.ok() && settings.notify_success {
             notify::show(&format!("{} synced", pair.name), &report.summary());
         }
@@ -827,10 +845,13 @@ fn main() {
             preview,
             run,
             get_health,
+            find_build_folders,
             repair_schedule,
             get_history,
             scheduler_info,
             test_notification,
+            notifications_blocked,
+            open_notification_settings,
             updater::update_status,
             updater::check_for_update,
             updater::install_update,

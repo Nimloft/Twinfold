@@ -71,6 +71,7 @@
             <button class="btn" type="button" data-browse="right">Browse…</button>
           </div>
         </div>
+        <div id="buildHint" class="banner info" role="status" hidden></div>
         <label class="field">
           <span>Sync profiles · optional</span>
           <input name="profiles" placeholder="Work, Full backup" maxlength="240" list="knownProfiles">
@@ -233,13 +234,13 @@
           <p class="hint">The archive sits at the top of the folder being changed, with one dated folder per run. Unlike the Recycle Bin, it works on USB and network drives.</p>
           <h3 class="opt-head">Safety</h3>
           <label class="toggle"><input type="checkbox" name="guard_changes"> Pause suspicious changes for review</label>
-          <p class="hint">Check for possible ransomware when many files are replaced or renamed, or several acquire the same extra extension. Review the preview to approve a flagged run.</p>
+          <p class="hint">Check for possible ransomware when many files are replaced or renamed, when several get the same extra extension, or when files start to look encrypted. Review the preview to approve a flagged run.</p>
           <div class="inline-field">
             <span>Ask before a run deletes more than</span>
             <input type="number" name="max_delete_percent" min="0" max="100" step="1">
             <span>% of a folder's files (0 turns this off)</span>
           </div>
-          <p class="hint">The preview warns you and asks first. Scheduled and command-line runs stop instead. Fewer than 50 deleted files never counts.</p>
+          <p class="hint">The preview warns you and asks first. Scheduled and command-line runs only copy new files until you've reviewed it. Fewer than 50 deleted files never counts.</p>
           <h3 class="opt-head">Files changed on both sides</h3>
           <div class="radio-list compact">
             <label><input type="radio" name="on_conflict" value="newer"> <span><b>Keep the newer copy</b><small>Echo and Contribute keep the left copy.</small></span></label>
@@ -295,6 +296,10 @@
           <input type="checkbox" name="notify_success">
           <span><b>Notify me after every scheduled run</b><small>Also when it worked.</small></span>
         </label>
+        <div id="notifyBlocked" class="banner warn" role="status" hidden>
+          <div class="grow"><b id="notifyBlockedWhy"></b> Twinfold can't alert you when a sync fails or needs your review.
+            <div class="banner-actions"><button class="btn" type="button" id="openNotifySettings">Open Windows notification settings</button></div></div>
+        </div>
         <p class="hint"><button class="link-btn" type="button" id="testNotify" style="padding:0">Send a test notification</button></p>
         <h3 class="opt-head">Warnings</h3>
         <div class="inline-field">
@@ -389,6 +394,8 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="mock.js"></script>
+  <script src="status.js"></script>
+  <script src="folders.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

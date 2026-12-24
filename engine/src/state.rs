@@ -28,11 +28,24 @@ impl SnapEntry {
     }
 }
 
+/// How many files there were when a run was last blocked. Copying only the new files makes
+/// both sides bigger, and that mustn't shrink a large delete to an acceptable percentage.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Review {
+    pub left: usize,
+    pub right: usize,
+    /// Files in the snapshot.
+    pub files: usize,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub left_root: String,
     pub right_root: String,
     pub entries: BTreeMap<String, SnapEntry>,
+    /// Set from a blocked run until everything it held back has been dealt with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
 pub fn norm_root(p: &str) -> String {
@@ -45,6 +58,10 @@ impl Snapshot {
         norm_root(&self.left_root) == norm_root(left) && norm_root(&self.right_root) == norm_root(right)
     }
 
+    pub fn file_count(&self) -> usize {
+        self.entries.values().filter(|e| !e.dir).count()
+    }
+
     /// Builds the next snapshot from a fresh scan after a run.
     ///
     /// Paths that match on both sides are recorded as they are now. Paths that still
@@ -55,6 +72,7 @@ impl Snapshot {
             left_root: left.root.to_string_lossy().into_owned(),
             right_root: right.root.to_string_lossy().into_owned(),
             entries: BTreeMap::new(),
+            review: old.review,
         };
         for (k, e) in &old.entries {
             if left.ignored(k) || right.ignored(k) {

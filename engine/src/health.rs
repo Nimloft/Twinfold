@@ -169,7 +169,8 @@ impl HistoryEntry {
             e.failure = Some(f.to_string());
             return e;
         }
-        let mut text = summary;
+        let held = summary.strip_prefix(crate::exec::HELD_PREFIX);
+        let mut text = held.map_or(summary, |s| s.split(". The rest needs").next().unwrap_or(s));
         if let Some(rest) = text.strip_prefix("Cancelled — ") {
             e.cancelled = true;
             text = rest;
@@ -190,7 +191,7 @@ impl HistoryEntry {
                 _ => {}
             }
         }
-        e.ok = !e.cancelled && e.failed == 0;
+        e.ok = !e.cancelled && e.failed == 0 && held.is_none();
         e
     }
 }

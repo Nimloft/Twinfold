@@ -81,7 +81,7 @@ fn preview(store: &eng::Store, name: &str) -> Result<Outcome, String> {
     println!("{} [{}]: {} steps", pair.name, pair.mode.label(), plan.ops.len());
     if let Some(alert) = &plan.change_alert { println!("  WARNING: {alert}"); }
     if let Some(alert) = &plan.delete_alert {
-        println!("  WARNING: {alert} `run` will stop unless you add --allow-mass-delete.");
+        println!("  WARNING: {alert} `run` will only copy new files unless you add --allow-mass-delete.");
     }
     for op in &plan.ops {
         let what = match op.action {
