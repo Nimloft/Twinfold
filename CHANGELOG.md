@@ -4,6 +4,8 @@ All notable changes to Twinfold. Downloads are on the [releases page](https://gi
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-24
+
 ### Added
 - The preview groups long lists by folder, with the copies, renames and deletes in each. Open a folder to look inside, or untick it to leave it out. Folders that are no longer on the other side are marked.
 - Twinfold notices files that look encrypted when their earlier versions or originals didn't, even if they kept their names.
@@ -80,7 +82,8 @@ The first stable release of Twinfold, a modern replacement for Microsoft SyncToy
 ### Updates
 - Signed automatic updates: Ask me, Update automatically or Don't check. Twinfold checks when it starts and when you open its window, and shows what's new after it updates.
 
-[Unreleased]: https://github.com/Nimloft/Twinfold/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/Nimloft/Twinfold/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/Nimloft/Twinfold/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/Nimloft/Twinfold/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Nimloft/Twinfold/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Nimloft/Twinfold/releases/tag/v1.0.0

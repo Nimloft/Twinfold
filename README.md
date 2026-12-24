@@ -21,7 +21,7 @@
 - **Safe by default:**
   - the first run never deletes anything
   - deleted files go to the Recycle Bin or a dated archive folder
-  - a run that would delete an unusually large share of a folder asks first
+  - a run that would delete an unusually large share of a folder asks first, and only copies new files until you've reviewed it
 - **Restore:** browse old versions of any file and put one back in a click.
 - **Check your backup:** compare file contents byte for byte to catch corruption and failing drives.
 - **Conflicts:** when a file changed on both sides, choose which copy to keep, or keep both.
